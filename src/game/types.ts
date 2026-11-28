@@ -556,6 +556,10 @@ export interface ProjectedBubble {
   stationType?: StationType;
   recipeIds?: RecipeId[];
   pendingCount?: number;
+  /** Dishes customers are waiting for from this machine (station signs). */
+  pendingRecipeIds?: RecipeId[];
+  /** The player is standing close to this machine (station signs). */
+  near?: boolean;
   /** Machine currently cooking: which dish and how far along (0..1). */
   cookingRecipeId?: RecipeId;
   cookProgress?: number;

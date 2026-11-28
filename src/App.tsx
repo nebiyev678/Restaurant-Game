@@ -675,14 +675,59 @@ export default function App() {
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
+    // Machine signs never overlap: each frame they're placed in priority order and a sign that would
+    // cover one already placed floats up above it (smoothly, with a thin stem back to its machine).
+    type SignItem = { el: HTMLElement; id: string; x: number; y: number; w: number; h: number; prio: number };
+    const sizes = new Map<string, { w: number; h: number; at: number }>();
+    const offsets = new Map<string, number>();
+    let frame = 0;
+    const GAP = 3;
     engine.setFrameListener(() => {
+      frame++;
+      const signs: SignItem[] = [];
       bubbleEls.current.forEach((el, id) => {
         const a = bubbleAnchors.current.get(id);
         if (!a) return;
         const p = engine.projectWorld(a.x, a.y, a.z);
-        el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
         el.style.visibility = p.visible ? '' : 'hidden';
+        const prio = el.dataset.declutter;
+        if (prio !== undefined && p.visible) {
+          let sz = sizes.get(id);
+          if (!sz || frame - sz.at > 12) {
+            sz = { w: el.offsetWidth, h: el.offsetHeight, at: frame };
+            sizes.set(id, sz);
+          }
+          signs.push({ el, id, x: p.x, y: p.y, w: sz.w, h: sz.h, prio: Number(prio) });
+          return;
+        }
+        el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
       });
+      if (!signs.length) return;
+      // Most important first (ready food, waiting orders, the machine you stand at); ties: nearer the bottom
+      signs.sort((a, b) => b.prio - a.prio || b.y - a.y);
+      const placed: { l: number; r: number; t: number; b: number }[] = [];
+      for (const s of signs) {
+        const l = s.x - s.w / 2;
+        const r = s.x + s.w / 2;
+        let b = s.y;
+        for (let k = 0; k < 8; k++) {
+          const t = b - s.h;
+          const hit = placed.find((q) => l < q.r + GAP && r > q.l - GAP && t < q.b + GAP && b > q.t - GAP);
+          if (!hit) break;
+          b = hit.t - GAP;
+        }
+        const target = b - s.y;
+        const prev = offsets.get(s.id) ?? target;
+        const off = Math.abs(target - prev) < 0.5 ? target : prev + (target - prev) * 0.3;
+        offsets.set(s.id, off);
+        // Reserve the settled spot so neighbours don't chase a moving target
+        placed.push({ l, r, t: s.y + target - s.h, b: s.y + target });
+        s.el.style.transform = `translate3d(${s.x.toFixed(1)}px, ${(s.y + off).toFixed(1)}px, 0) translate(-50%, -100%)`;
+        s.el.style.setProperty('--stem', `${Math.max(0, -off).toFixed(0)}px`);
+      }
+      if (frame % 120 === 0) {
+        for (const id of offsets.keys()) if (!bubbleEls.current.has(id)) offsets.delete(id), sizes.delete(id);
+      }
     });
     return () => engine.setFrameListener(null);
   }, []);
@@ -1858,9 +1903,20 @@ export default function App() {
                 !b.locked ||
                 (save.restaurantLevel >= (b.unlockLevel ?? 1) && !b.unlockNeedsLine && save.restaurantCash >= (b.unlockCost ?? 0))
             )
-            .map((b) => {
+            .map((b, _i, all) => {
               const pending = b.pendingCount ?? 0;
               const cooking = !b.locked && b.cookingRecipeId && (b.cookReady || b.cookProgress !== undefined);
+              // Full signs only where they matter; with 4+ machines the rest shrink to a dish chip
+              const activeSigns = all.filter((x) => !x.locked).length;
+              const expanded = b.locked || pending > 0 || !!b.near || activeSigns <= 3;
+              const prio = cooking ? (b.cookReady ? 5 : 4) : pending > 0 ? 3 : b.near ? 2 : b.locked ? 1 : 0;
+              const stem = (
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute left-1/2 top-full -translate-x-1/2 w-0.5 rounded-full bg-white/55"
+                  style={{ height: 'var(--stem, 0px)' }}
+                />
+              );
               if (cooking) {
                 // While a machine is busy its sign shrinks to one small round badge: dish, timer ring, stars
                 return (
@@ -1874,13 +1930,44 @@ export default function App() {
                       b.cookReady ? 'is ready, step into the circle to take it' : `cooking, ${b.cookSecondsLeft ?? 0} seconds left`
                     }`}
                     ref={bindBubble(b.id, b.screenX, b.screenY)}
+                    data-declutter={prio}
                     style={{ left: 0, top: 0, willChange: 'transform' }}
                     className="pointer-events-auto absolute cursor-pointer"
                   >
                     <CookTimerBadge bubble={b} compact={compact} />
+                    {stem}
                   </button>
                 );
               }
+              if (!expanded) {
+                // Idle machine, far from the chef: one round dish chip, the count of dishes it makes
+                const ids = b.recipeIds ?? [];
+                return (
+                  <button
+                    key={b.id}
+                    onClick={() => {
+                      haptic(HAPTIC.tap);
+                      engineRef.current?.openCookAtStation(b.stationType!);
+                    }}
+                    aria-label={`${b.label}: ${ids.map((id) => RECIPES[id].name).join(', ')}`}
+                    ref={bindBubble(b.id, b.screenX, b.screenY)}
+                    data-declutter={prio}
+                    style={{ left: 0, top: 0, willChange: 'transform' }}
+                    className={`pointer-events-auto absolute cursor-pointer rounded-full border border-slate-600/70 bg-slate-950/80 shadow-md p-0.5 ${
+                      compact ? 'w-7 h-7' : 'w-8 h-8'
+                    }`}
+                  >
+                    {ids[0] && <PreviewThumb kind="recipe" id={ids[0]} alt="" className="w-full h-full rounded-full" />}
+                    {ids.length > 1 && (
+                      <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-slate-800 border border-slate-500 text-[8px] leading-[13px] font-extrabold text-slate-100 text-center">
+                        {ids.length}
+                      </span>
+                    )}
+                    {stem}
+                  </button>
+                );
+              }
+              const shownIds = pending > 0 && b.pendingRecipeIds?.length ? b.pendingRecipeIds : (b.recipeIds ?? []);
               return (
                 <button
                   key={b.id}
@@ -1902,6 +1989,7 @@ export default function App() {
                         }`
                   }
                   ref={bindBubble(b.id, b.screenX, b.screenY)}
+                  data-declutter={prio}
                   style={{ left: 0, top: 0, willChange: 'transform' }}
                   className={`pointer-events-auto absolute flex items-center gap-1 rounded-full border shadow-md cursor-pointer ${
                     compact ? 'pl-0.5 pr-1.5 py-0.5' : 'pl-1 pr-2 py-1'
@@ -1915,7 +2003,7 @@ export default function App() {
                 >
                   {b.locked && <Lock className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} text-amber-300 ml-1`} />}
                   <span className={`flex -space-x-1.5 ${b.locked ? 'grayscale opacity-70' : ''}`}>
-                    {(b.recipeIds ?? []).slice(0, 3).map((id) => (
+                    {shownIds.slice(0, 3).map((id) => (
                       <PreviewThumb
                         key={id}
                         kind="recipe"
@@ -1953,6 +2041,7 @@ export default function App() {
                       {pending}
                     </span>
                   )}
+                  {stem}
                 </button>
               );
             })}
