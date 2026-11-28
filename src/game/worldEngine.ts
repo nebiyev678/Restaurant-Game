@@ -6067,6 +6067,17 @@ export class RestaurantWorldEngine {
     // Floating machine signs: which dishes each machine makes (shown while in the restaurant)
     if (this.isInsideRestaurant(this.playerPos.x, this.playerPos.z) && !this.inVehicle) {
       const unlocked = getMenuRecipes(this.saveRef.current);
+      const needed = this.allNeededDishes();
+      // The machine the chef is closest to (within reach) gets the full sign
+      let nearType: string | null = null;
+      let nearD = 3.2;
+      for (const st of this.stations) {
+        const d = Math.hypot(st.mx - this.playerPos.x, st.mz - this.playerPos.z);
+        if (d < nearD) {
+          nearD = d;
+          nearType = st.type;
+        }
+      }
       for (const st of this.stations) {
         const p = this.projectToScreen(st.mx, 2.15, st.mz);
         if (!p.visible) continue;
@@ -6103,7 +6114,9 @@ export class RestaurantWorldEngine {
           label: STATION_INFO[st.type].short,
           stationType: st.type,
           recipeIds,
-          pendingCount: this.allNeededDishes().filter((r) => RECIPES[r].station === st.type).length,
+          pendingCount: needed.filter((r) => RECIPES[r].station === st.type).length,
+          pendingRecipeIds: Array.from(new Set(needed.filter((r) => RECIPES[r].station === st.type))),
+          near: st.type === nearType,
         });
       }
       // Locked machines: what they'll cook, the level that unlocks them and the price
