@@ -678,7 +678,22 @@ export default function App() {
     // Machine signs never overlap: each frame they're placed in priority order and a sign that would
     // cover one already placed floats up above it (smoothly, with a thin stem back to its machine).
     type SignItem = { el: HTMLElement; id: string; x: number; y: number; w: number; h: number; prio: number };
-    const sizes = new Map<string, { w: number; h: number; at: number }>();
+    // Sign sizes come from a ResizeObserver, so the per-frame layout never forces a synchronous
+    // reflow (reading offsetWidth after DOM writes stalls the frame on phones)
+    const sizes = new Map<string, { w: number; h: number }>();
+    const watched = new WeakSet<HTMLElement>();
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver((entries) => {
+            for (const en of entries) {
+              const el = en.target as HTMLElement;
+              const id = el.dataset.signId;
+              if (!id) continue;
+              const b = en.borderBoxSize?.[0];
+              sizes.set(id, b ? { w: b.inlineSize, h: b.blockSize } : { w: en.contentRect.width, h: en.contentRect.height });
+            }
+          })
+        : null;
     const offsets = new Map<string, number>();
     let frame = 0;
     const GAP = 3;
@@ -692,11 +707,13 @@ export default function App() {
         el.style.visibility = p.visible ? '' : 'hidden';
         const prio = el.dataset.declutter;
         if (prio !== undefined && p.visible) {
-          let sz = sizes.get(id);
-          if (!sz || frame - sz.at > 12) {
-            sz = { w: el.offsetWidth, h: el.offsetHeight, at: frame };
-            sizes.set(id, sz);
+          if (!watched.has(el)) {
+            watched.add(el);
+            el.dataset.signId = id;
+            if (ro) ro.observe(el);
+            else sizes.set(id, { w: el.offsetWidth, h: el.offsetHeight });
           }
+          const sz = sizes.get(id) ?? { w: 30, h: 30 };
           signs.push({ el, id, x: p.x, y: p.y, w: sz.w, h: sz.h, prio: Number(prio) });
           return;
         }
@@ -729,7 +746,10 @@ export default function App() {
         for (const id of offsets.keys()) if (!bubbleEls.current.has(id)) offsets.delete(id), sizes.delete(id);
       }
     });
-    return () => engine.setFrameListener(null);
+    return () => {
+      engine.setFrameListener(null);
+      ro?.disconnect();
+    };
   }, []);
 
   // Graphics quality (Settings → Graphics); 'auto' also lets the engine step down if FPS drops

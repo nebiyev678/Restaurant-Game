@@ -383,16 +383,22 @@ class SoundManager {
     osc.stop(now + 0.065);
   }
 
+  private sizzleBuffer: AudioBuffer | null = null;
+
   public playSizzle() {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    const bufferSize = Math.floor(ctx.sampleRate * 0.24);
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.45));
+    // The noise burst is generated once and reused (no new buffer + loop on every cook)
+    if (!this.sizzleBuffer || this.sizzleBuffer.sampleRate !== ctx.sampleRate) {
+      const bufferSize = Math.floor(ctx.sampleRate * 0.24);
+      this.sizzleBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = this.sizzleBuffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.45));
+      }
     }
+    const buffer = this.sizzleBuffer;
     const noise = ctx.createBufferSource();
     noise.buffer = buffer;
 
