@@ -1389,7 +1389,8 @@ export class RestaurantWorldEngine {
 
     this.parking = new ParkingTraffic({
       scene: this.scene,
-      createDriver: (archetype, seed) => createCharacterModel(getCustomerAppearance(archetype, seed)),
+      createDriver: (archetype, seed) => this.acquireGuestModel(archetype, seed),
+      releaseDriver: (mesh, archetype, seed) => this.releaseGuestModel(mesh, archetype, seed),
       onDriverArrived: (mesh, archetype, seed, carId) => this.spawnCustomer({ mesh, archetype, seed, carId }),
     });
     this.staticColliders.push(...town.colliders, ...foodStreetColliders());
@@ -1497,6 +1498,7 @@ export class RestaurantWorldEngine {
       this.finishAllMaterializing();
       this.rebuildRestaurant(tierInfo.tier, tierInfo.tableCount);
       this.lockedCuisineKey = cuisineKey;
+      this.prewarmGpu();
       if (ghosts) {
         for (const [type, ghost] of ghosts) {
           const machine = this.stationMeshes.get(type);
@@ -3548,7 +3550,10 @@ export class RestaurantWorldEngine {
    * and the chef steps out onto the piazza to admire the new sign.
    */
   public startNewRestaurant() {
-    for (const c of this.customers) this.scene.remove(c.mesh.root);
+    for (const c of this.customers) {
+      this.scene.remove(c.mesh.root);
+      this.releaseGuestModel(c.mesh, c.archetype, c.seed ?? 0);
+    }
     this.customers = [];
     this.orders = [];
     for (const t of this.tables) {
@@ -4299,6 +4304,81 @@ export class RestaurantWorldEngine {
     }
   }
 
+  /**
+   * Compile shaders and upload textures for everything in the scene up front (in the background
+   * where the device supports it), so nothing has to compile the first time it scrolls into view.
+   */
+  private prewarmGpu() {
+    if (this.isSoftwareGl) return;
+    const r = this.renderer;
+    const seen = new Set<THREE.Texture>();
+    this.scene.traverse((o) => {
+      const mm = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!mm) return;
+      for (const m of Array.isArray(mm) ? mm : [mm]) {
+        for (const key of ['map', 'normalMap', 'roughnessMap', 'emissiveMap', 'alphaMap', 'aoMap'] as const) {
+          const t = (m as THREE.MeshStandardMaterial)[key];
+          if (t && !seen.has(t)) {
+            seen.add(t);
+            r.initTexture(t);
+          }
+        }
+      }
+    });
+    r.compileAsync(this.scene, this.camera).catch(() => {});
+  }
+
+  /**
+   * Guest models are reused: there are only ~20 distinct looks, and building one creates dozens of
+   * meshes, geometries and materials (a visible hitch each time someone walks in, plus GPU memory
+   * that was never freed).
+   */
+  private guestPool = new Map<string, CharacterParts[]>();
+  private guestKey(archetype: CustomerArchetype, seed: number) {
+    return `${archetype}|${seed % 4}`;
+  }
+  private acquireGuestModel(archetype: CustomerArchetype, seed: number): CharacterParts {
+    const list = this.guestPool.get(this.guestKey(archetype, seed));
+    const pooled = list?.pop();
+    if (pooled) {
+      pooled.root.visible = true;
+      pooled.root.rotation.set(0, 0, 0);
+      return pooled;
+    }
+    return createCharacterModel(getCustomerAppearance(archetype, seed));
+  }
+  private releaseGuestModel(mesh: CharacterParts, archetype: CustomerArchetype, seed: number) {
+    const key = this.guestKey(archetype, seed);
+    const list = this.guestPool.get(key) ?? [];
+    if (list.length < 3 && !list.includes(mesh)) {
+      list.push(mesh);
+      this.guestPool.set(key, list);
+    }
+  }
+
+  private singlePassScanFrame = 45;
+  private singlePassChecked = new WeakSet<THREE.Material>();
+  /**
+   * three.js draws a transparent double-sided material in two passes and flags it needsUpdate
+   * twice per frame to do so, which re-runs program setup and clones its uniforms every frame
+   * it's on screen: a steady stream of garbage that shows up as tiny freezes. One pass is fine
+   * for our glass, holograms and soft decals.
+   */
+  private forceSinglePassTransparents() {
+    this.scene.traverse((o) => {
+      const mm = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!mm) return;
+      const list = Array.isArray(mm) ? mm : [mm];
+      for (const m of list) {
+        if (this.singlePassChecked.has(m)) {
+          if (!(m.transparent && m.side === THREE.DoubleSide && !m.forceSinglePass)) continue;
+        }
+        this.singlePassChecked.add(m);
+        if (m.side === THREE.DoubleSide) m.forceSinglePass = true;
+      }
+    });
+  }
+
   private startLoop() {
     const tick = () => {
       if (this.disposed) return;
@@ -4307,6 +4387,10 @@ export class RestaurantWorldEngine {
       this.trackFrameRate(rawDt);
 
       this.updateSimulation(dt);
+      if (++this.singlePassScanFrame >= 45) {
+        this.singlePassScanFrame = 0;
+        this.forceSinglePassTransparents();
+      }
       if (this.postFx) this.postFx.render(dt);
       else this.renderer.render(this.scene, this.camera);
       this.frameListener?.();
@@ -4509,10 +4593,8 @@ export class RestaurantWorldEngine {
     const apply = (mats: THREE.MeshStandardMaterial[], fade: number) => {
       const see = fade < 0.98;
       for (const m of mats) {
-        if (m.transparent !== see) {
-          m.transparent = see;
-          m.needsUpdate = true;
-        }
+        // No needsUpdate: 'transparent' isn't part of the shader program, so flipping it needs no re-init
+        if (m.transparent !== see) m.transparent = see;
         m.opacity = see ? fade : 1;
         m.depthWrite = fade > 0.6;
       }
@@ -5419,6 +5501,7 @@ export class RestaurantWorldEngine {
             this.parking.driverReturn(c.carId, c.mesh, c.archetype, c.seed ?? 0);
           } else {
             this.scene.remove(c.mesh.root);
+            this.releaseGuestModel(c.mesh, c.archetype, c.seed ?? 0);
           }
           this.customers.splice(i, 1);
         }
@@ -5529,7 +5612,7 @@ export class RestaurantWorldEngine {
     const seed = opts.seed ?? Math.floor(Math.random() * 1000);
     const archetype: CustomerArchetype = opts.archetype ?? this.rollArchetype();
 
-    const mesh = opts.mesh ?? createCharacterModel(getCustomerAppearance(archetype, seed));
+    const mesh = opts.mesh ?? this.acquireGuestModel(archetype, seed);
     const spawnPos = opts.mesh
       ? opts.mesh.root.position.clone()
       : new THREE.Vector3(9.4 + Math.random() * 1.4, 0, (Math.random() - 0.5) * 4.5);

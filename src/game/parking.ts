@@ -72,6 +72,8 @@ export interface ParkingHooks {
   onDriverArrived: (mesh: CharacterParts, archetype: CustomerArchetype, seed: number, carId: string) => boolean;
   /** Creates the driver's character model. */
   createDriver: (archetype: CustomerArchetype, seed: number) => CharacterParts;
+  /** Gives a driver's model back for reuse once it leaves the scene. */
+  releaseDriver?: (mesh: CharacterParts, archetype: CustomerArchetype, seed: number) => void;
 }
 
 const CAR_COLORS = ['#b91c1c', '#1d4ed8', '#f8fafc', '#111827', '#15803d', '#a16207', '#64748b', '#7c3aed', '#0e7490'];
@@ -149,6 +151,7 @@ export class ParkingTraffic {
     const car = this.cars.find((c) => c.id === carId);
     if (!car) {
       this.hooks.scene.remove(mesh.root);
+      this.hooks.releaseDriver?.(mesh, archetype, seed);
       return;
     }
     const doorX = PARKING.bays[car.bay] - 1.15;
@@ -174,7 +177,10 @@ export class ParkingTraffic {
 
   clear() {
     for (const c of this.cars) this.hooks.scene.remove(c.group);
-    for (const w of this.walkers) this.hooks.scene.remove(w.mesh.root);
+    for (const w of this.walkers) {
+      this.hooks.scene.remove(w.mesh.root);
+      this.hooks.releaseDriver?.(w.mesh, w.archetype, w.seed);
+    }
     this.cars = [];
     this.walkers = [];
   }
@@ -375,6 +381,7 @@ export class ParkingTraffic {
       } else {
         // Back at the car: get in and leave
         this.hooks.scene.remove(w.mesh.root);
+        this.hooks.releaseDriver?.(w.mesh, w.archetype, w.seed);
         const car = this.cars.find((c) => c.id === w.carId);
         if (car) {
           car.state = 'departing';
