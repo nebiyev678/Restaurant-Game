@@ -227,13 +227,16 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
         dailyLogin: { ...base.dailyLogin, ...(parsed.dailyLogin ?? {}) },
         today: { ...base.today, ...(parsed.today ?? {}) },
         lastSeenAt: typeof parsed.lastSeenAt === 'number' ? parsed.lastSeenAt : null,
-        // Saves from before the High default (no joystickSide yet) move from Auto to High once
+        // High used to be the default on every device, which made phones run hot. Saves from before
+        // Battery Saver existed (no batterySaver field) move once from High to Auto (Medium on phones,
+        // steps down if slow); anyone who wants High can pick it again in Settings.
         graphicsQuality:
-          parsed.joystickSide === undefined && (parsed.graphicsQuality ?? 'auto') === 'auto'
-            ? 'high'
+          parsed.batterySaver === undefined && (parsed.graphicsQuality ?? 'high') === 'high'
+            ? 'auto'
             : ['auto', 'low', 'medium', 'high'].includes(parsed.graphicsQuality as string)
               ? (parsed.graphicsQuality as SaveState['graphicsQuality'])
               : base.graphicsQuality,
+        batterySaver: parsed.batterySaver === true,
         joystickSide: parsed.joystickSide === 'right' ? 'right' : 'left',
         // Expansions: older saves keep the dining room size they already grew into
         // Menus already unlocked when this save was made don't get a NEW badge
@@ -778,6 +781,10 @@ export default function App() {
   useEffect(() => {
     setHapticsEnabled(save.hapticsEnabled ?? true);
   }, [save.hapticsEnabled]);
+
+  useEffect(() => {
+    engineRef.current?.setBatterySaver(!!save.batterySaver);
+  }, [save.batterySaver]);
 
   // Block long-press context menus / callouts that break touch gameplay
   useEffect(() => {
@@ -3055,6 +3062,7 @@ export default function App() {
         }}
         onSaveNow={handleSaveNow}
         onSetGraphicsQuality={(q) => commitSave((p) => ({ ...p, graphicsQuality: q }))}
+        onToggleBatterySaver={() => commitSave((p) => ({ ...p, batterySaver: !p.batterySaver }))}
         onClaimChallenge={handleClaimChallenge}
         onClaimChallengeBonus={handleClaimChallengeBonus}
         onToggleHaptics={() => {

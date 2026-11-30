@@ -633,7 +633,7 @@ export class RestaurantWorldEngine {
     this.autoQuality = auto;
     this.slowWindows = 0;
     const preset = QUALITY_PRESETS[quality];
-    this.pixelRatioCap = preset.pixelRatioCap;
+    this.pixelRatioCap = this.batterySaver ? Math.min(preset.pixelRatioCap, 1.25) : preset.pixelRatioCap;
     this.renderer.setPixelRatio(this.currentPixelRatio());
     const shadows = preset.shadows && !this.isSoftwareGl;
     this.renderer.shadowMap.enabled = shadows;
@@ -647,7 +647,7 @@ export class RestaurantWorldEngine {
       this.sunLight.shadow.map = null;
     }
     this.renderer.shadowMap.needsUpdate = true;
-    this.applyPostFx(preset.postFx);
+    this.applyPostFx(this.batterySaver ? 'off' : preset.postFx);
   }
 
   /** Turns the glow/grade pass on or off for the current quality. */
@@ -676,7 +676,8 @@ export class RestaurantWorldEngine {
     const fps = this.fpsFrames / this.fpsAccum;
     this.fpsAccum = 0;
     this.fpsFrames = 0;
-    if (fps < 38) {
+    // "Slow" means well below the frame cap (30 FPS in Battery Saver is expected, not slow)
+    if (fps < Math.min(38, this.maxFps * 0.66)) {
       this.slowWindows++;
       if (this.slowWindows >= 2) {
         this.setGraphicsQuality(this.quality === 'high' ? 'medium' : 'low', true);
@@ -4371,9 +4372,40 @@ export class RestaurantWorldEngine {
     });
   }
 
+  // ---- Frame pacing ---------------------------------------------------------------
+  // Phones with 90/120 Hz screens would otherwise render 90-120 frames a second: the main cause of
+  // heat. We cap at 60 (30 in Battery Saver) and drop to 20 while a menu covers the game.
+  private maxFps = 60;
+  private batterySaver = false;
+  private lastFrameAt = 0;
+
+  /** Battery Saver: 30 FPS, no post-processing and a lower resolution cap. */
+  public setBatterySaver(on: boolean) {
+    if (this.batterySaver === on) return;
+    this.batterySaver = on;
+    this.maxFps = on ? 30 : 60;
+    this.fpsAccum = 0;
+    this.fpsFrames = 0;
+    this.setGraphicsQuality(this.quality, this.autoQuality);
+  }
+
+  private frameBudgetMs() {
+    const fps = this.paused || this.titleMode ? Math.min(20, this.maxFps) : this.maxFps;
+    return 1000 / fps;
+  }
+
   private startLoop() {
     const tick = () => {
       if (this.disposed) return;
+      if (!this.isSoftwareGl) {
+        const now = performance.now();
+        // 2 ms of slack so a 60 Hz screen never skips frames at a 60 FPS cap
+        if (now - this.lastFrameAt < this.frameBudgetMs() - 2) {
+          this.frameId = requestAnimationFrame(tick);
+          return;
+        }
+        this.lastFrameAt = now;
+      }
       const rawDt = this.clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
       this.trackFrameRate(rawDt);
