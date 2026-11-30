@@ -637,7 +637,8 @@ export function mergeByMaterial(group: THREE.Group, opts: { cloneMaterials?: boo
   group.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
   const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
-  group.traverse((o) => {
+  // Hidden parts stay hidden: they're left out of the bake
+  group.traverseVisible((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh || Array.isArray(m.material)) return;
     let geo = m.geometry.clone();

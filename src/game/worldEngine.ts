@@ -21,6 +21,7 @@ import {
 import type { ClothingItem } from './types';
 import { ChefRig, applyChefOutfit, chefCarryPoint, loadChefRig, triggerChefServe, triggerChefSurprise, updateChefRig } from './glbChef';
 import * as THREE from 'three';
+import { disposeObject } from './dispose';
 import { createShopBuilding, placeShopColliders } from './shopBuildings';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { sound } from './audio';
@@ -63,7 +64,6 @@ import {
   createGlowSprite,
   createLightPool,
   createSoupPot,
-  createVeggieCrateShelf,
   GlowMat,
   SteamPuffs,
 } from './cozyDecor';
@@ -109,11 +109,8 @@ import {
   createEntranceArchwayMesh,
   createEntranceRunnerRugMesh,
   createFloorThresholdStrip,
-  createFramedBurgerArtMesh,
   createGrassTexture,
-  createHangingIvyShelfMesh,
   createHouseStructure,
-  createIngredientShelfMesh,
   createLockedMachinePreview,
   updateLockedMachinePreview,
   setLockedPreviewState,
@@ -123,22 +120,16 @@ import {
   createKitchenStationMesh,
   createMenuBoardMesh,
   createPassThroughCounterMesh,
-  createPottedPlantMesh,
   createPrettyDiningFloorTextures,
   createAntiFatigueMatMesh,
   createFloorDrainMesh,
   createKitchenBinMesh,
-  createQuarryTileFloorTextures,
-  createRangeHoodMesh,
   createRefrigeratorMesh,
   createRegisterStationMesh,
-  createShopBuildingMesh,
   createSinkStationMesh,
-  createSubwayTileTexture,
   createTrashBinMesh,
   createTrayStationMesh,
   createVehicleMesh,
-  createWallSconceMesh,
   getCustomerAppearance,
   getStaffAppearance,
 } from './models';
@@ -164,7 +155,6 @@ import {
   TERRACE_TABLE_X,
   TERRACE_TABLE_Z,
   OldTownExterior,
-  createGableRoofMesh,
   createStreetTerrace,
 } from './oldTown';
 import {
@@ -189,7 +179,6 @@ const _ndc = new THREE.Vector2();
 const STATION_TYPES: StationType[] = ['grill', 'prep', 'fryer', 'oven', 'bar', 'specialty'];
 /** Dining-room floor height, for dragging furniture around in design mode. */
 const _floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.1);
-const _v3 = new THREE.Vector3();
 const _proj = new THREE.Vector3();
 const _rayMouse = new THREE.Vector2();
 const _steer2D = new THREE.Vector2();
@@ -888,7 +877,7 @@ export class RestaurantWorldEngine {
   }
 
   private placeDishOnStation(type: StationType, job: { recipeId: RecipeId; slot?: number; mesh?: THREE.Group }) {
-    if (job.mesh) job.mesh.removeFromParent();
+    if (job.mesh) disposeObject(job.mesh);
     const dish = createDishMesh(job.recipeId);
     if (this.placeGroupOnStation(type, job.slot ?? 0, dish)) job.mesh = dish;
   }
@@ -1148,7 +1137,7 @@ export class RestaurantWorldEngine {
     const st = this.stations.find((s) => s.type === type);
     if (!job || !st || this.heldRecipe || this.inVehicle) return false;
     if (Math.hypot(this.playerPos.x - st.x, this.playerPos.z - st.z) > 2.4) return false;
-    job.mesh?.removeFromParent();
+    disposeObject(job.mesh);
     this.cookJobs.delete(`${type}:${job.slot}`);
     this.setHeldDish(job.recipeId, job.quality);
     sound.playClick();
@@ -1471,7 +1460,7 @@ export class RestaurantWorldEngine {
     if (force) {
       this.lastTimeOfDay = -1;
       this.cookJobs.forEach((j) => {
-        j.mesh?.removeFromParent();
+        disposeObject(j.mesh);
         j.visual?.dispose();
       });
       this.cookJobs.clear();
@@ -1511,7 +1500,7 @@ export class RestaurantWorldEngine {
     const chainKey = `${(save.ownedRestaurants ?? []).join(',')}|${save.activeCuisine ?? 'bistro'}`;
     if (force || this.lastChainKey !== chainKey) {
       this.lastChainKey = chainKey;
-      this.scene.remove(this.foodStreetGroup);
+      disposeObject(this.foodStreetGroup);
       this.foodStreetGroup = buildFoodStreetPlots(save.ownedRestaurants ?? [], getNextCuisine(save.activeCuisine ?? 'bistro'));
       this.scene.add(this.foodStreetGroup);
     }
@@ -1537,7 +1526,7 @@ export class RestaurantWorldEngine {
       this.lastHouseId = save.activeHouseId;
       this.lastFurnitureKey = furnKey;
       while (this.homeGroup.children.length > 0) {
-        this.homeGroup.remove(this.homeGroup.children[0]);
+        disposeObject(this.homeGroup.children[0]);
       }
       const houseDef =
         HOUSE_CATALOG.find((h) => h.id === save.activeHouseId) ?? HOUSE_CATALOG[0];
@@ -1555,7 +1544,7 @@ export class RestaurantWorldEngine {
     if (force || this.lastVehicleId !== save.activeVehicleId) {
       this.lastVehicleId = save.activeVehicleId;
       if (this.playerCarParts) {
-        this.scene.remove(this.playerCarParts.group);
+        disposeObject(this.playerCarParts.group);
         this.playerCarParts = null;
       }
       if (save.activeVehicleId) {
@@ -1585,10 +1574,10 @@ export class RestaurantWorldEngine {
 
   private rebuildRestaurant(tier: 1 | 2 | 3 | 4 | 5, tableCount: number) {
     while (this.restaurantGroup.children.length > 0) {
-      this.restaurantGroup.remove(this.restaurantGroup.children[0]);
+      disposeObject(this.restaurantGroup.children[0]);
     }
     while (this.tablesGroup.children.length > 0) {
-      this.tablesGroup.remove(this.tablesGroup.children[0]);
+      disposeObject(this.tablesGroup.children[0]);
     }
     this.stations = [];
     this.lockedPreviews = [];
@@ -2340,7 +2329,7 @@ export class RestaurantWorldEngine {
     const addTable = (id: number, x: number, z: number, isVip: boolean, alongZ: boolean, parts: DiningTableParts) => {
       const prev = oldTables.get(id);
       const same = prev && prev.parts === parts;
-      if (prev && !same && prev.servedDishMesh) prev.servedDishMesh.removeFromParent();
+      if (prev && !same && prev.servedDishMesh) disposeObject(prev.servedDishMesh);
       const tbl: SimTable = {
         id,
         x,
@@ -2384,7 +2373,7 @@ export class RestaurantWorldEngine {
     }
     // Guests whose table vanished (sold while they were away) are let go gently
     for (const [id, t] of oldTables) {
-      if (!this.tables.some((n) => n.id === id) && t.servedDishMesh) t.servedDishMesh.removeFromParent();
+      if (!this.tables.some((n) => n.id === id) && t.servedDishMesh) disposeObject(t.servedDishMesh);
     }
 
     this.restaurantColliders = [...this.fixedRestaurantColliders, ...itemCols];
@@ -2472,7 +2461,7 @@ export class RestaurantWorldEngine {
   }
 
   private disposeLayoutEntry(entry: { root: THREE.Group; glows: GlowMat[]; bulbs: THREE.MeshStandardMaterial[] }) {
-    entry.root.removeFromParent();
+    disposeObject(entry.root);
     if (entry.glows.length) this.cozyGlows = this.cozyGlows.filter((g) => !entry.glows.includes(g));
     if (entry.bulbs.length) this.cozyBulbs = this.cozyBulbs.filter((b) => !entry.bulbs.includes(b));
   }
@@ -3110,7 +3099,7 @@ export class RestaurantWorldEngine {
     // Remove fired
     this.staffAgents = this.staffAgents.filter((agent) => {
       if (!desiredIds.has(agent.id)) {
-        this.scene.remove(agent.mesh.root);
+        disposeObject(agent.mesh.root);
         return false;
       }
       return true;
@@ -3520,7 +3509,7 @@ export class RestaurantWorldEngine {
 
   public setHeldDish(recipeId: RecipeId, qualityBonus: number) {
     if (this.heldDishMesh) {
-      this.playerParts.carryAnchor.remove(this.heldDishMesh);
+      disposeObject(this.heldDishMesh);
       this.heldDishMesh = null;
     }
     this.heldRecipe = recipeId;
@@ -3562,7 +3551,7 @@ export class RestaurantWorldEngine {
     }
     this.readyDishes = [];
     this.cookJobs.forEach((j) => {
-      j.mesh?.removeFromParent();
+      disposeObject(j.mesh);
       j.visual?.dispose();
     });
     this.cookJobs.clear();
@@ -3592,7 +3581,7 @@ export class RestaurantWorldEngine {
 
   public clearHeldDish() {
     if (this.heldDishMesh) {
-      this.playerParts.carryAnchor.remove(this.heldDishMesh);
+      disposeObject(this.heldDishMesh);
       this.heldDishMesh = null;
     }
     this.heldRecipe = null;
@@ -4350,9 +4339,12 @@ export class RestaurantWorldEngine {
   private releaseGuestModel(mesh: CharacterParts, archetype: CustomerArchetype, seed: number) {
     const key = this.guestKey(archetype, seed);
     const list = this.guestPool.get(key) ?? [];
-    if (list.length < 3 && !list.includes(mesh)) {
+    if (list.includes(mesh)) return;
+    if (list.length < 2) {
       list.push(mesh);
       this.guestPool.set(key, list);
+    } else {
+      disposeObject(mesh.root); // pool full: free it instead of leaking it
     }
   }
 
@@ -5584,7 +5576,6 @@ export class RestaurantWorldEngine {
 
   /** True if a new guest could be seated or join the takeaway queue right now. */
   private hasFreeTableOrTakeaway(): boolean {
-    const save = this.saveRef.current;
     if (this.tables.some((t) => !t.occupiedBy && !t.dirty)) return true;
     return this.customers.filter((c) => c.tableId === -1).length < this.takeawayCap();
   }
@@ -5686,7 +5677,7 @@ export class RestaurantWorldEngine {
     if (!tbl) return;
     tbl.occupiedBy = null;
     if (tbl.servedDishMesh) {
-      tbl.parts.plateAnchor.remove(tbl.servedDishMesh);
+      disposeObject(tbl.servedDishMesh);
       tbl.servedDishMesh = null;
     }
     if (makeDirty) {
@@ -5978,7 +5969,7 @@ export class RestaurantWorldEngine {
             });
           }
           if (agent.carryingMesh) {
-            agent.mesh.carryAnchor.remove(agent.carryingMesh);
+            disposeObject(agent.carryingMesh);
             agent.carryingMesh = null;
           }
           agent.carryingRecipe = null;

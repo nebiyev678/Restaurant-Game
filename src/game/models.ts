@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { addWorldDish } from './worldDishes';
 import { addFoodModel } from './foodModels';
 import { applyEquipmentLook } from './equipmentLooks';
+import { mergeByMaterial } from './kitchenDecor';
 import { createChunkyStation } from './chunkyStations';
 import { createStarterApartment } from './apartmentDecor';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -2625,11 +2626,17 @@ function addCabinetFeet(group: THREE.Group, halfW: number, halfD: number) {
 }
 
 // 3D Kitchen Station Models styled after reference prop sheets (oak, cream, crimson & brushed steel)
-export function createKitchenStationMesh(type: StationType, level = 1): THREE.Group {
+export function createKitchenStationMesh(type: StationType, level = 1, bake = true): THREE.Group {
   // Chunky toy-style machines (chunkyStations.ts); the upgrade looks restyle them by material name
   const chunky = createChunkyStation(type);
   applyEquipmentLook(chunky, type, level);
-  return chunky;
+  if (!bake) return chunky;
+  // Bake into one mesh per material once the upgrade look is applied: a machine was 26–131 separate
+  // draw calls (each drawn again for shadows); the materials, and so the looks, stay the same objects
+  const { group } = mergeByMaterial(chunky, { castShadow: true });
+  group.name = chunky.name;
+  group.userData = { ...chunky.userData };
+  return group;
 }
 
 /** The previous, slimmer machine models (kept for reference). */
@@ -5081,7 +5088,8 @@ interface LockedFx {
 export function createLockedMachinePreview(type: StationType): THREE.Group {
   const g = new THREE.Group();
   g.name = 'LockedPreview';
-  const machine = createKitchenStationMesh(type, 2);
+  // Unbaked: the hologram outlines only the big silhouette parts
+  const machine = createKitchenStationMesh(type, 2, false);
   machine.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(machine);
   const size = box.getSize(new THREE.Vector3());
@@ -5098,23 +5106,38 @@ export function createLockedMachinePreview(type: StationType): THREE.Group {
     depthWrite: false,
   });
   const edgeMat = new THREE.LineBasicMaterial({ color: '#c4f1ff', transparent: true, opacity: 0.85, depthWrite: false });
-  machine.traverse((o) => {
+  // Outline only the shapes that define the silhouette (keeps the line count low on phones).
+  // Everything is then baked: one hologram mesh + one outline per machine instead of ~40-60 + lines.
+  const edges: THREE.BufferGeometry[] = [];
+  machine.traverseVisible((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
     m.material = ghostMat;
-    m.castShadow = false;
-    m.receiveShadow = false;
-    m.renderOrder = 2;
-    // Outline only the shapes that define the silhouette (keeps the line count low on phones)
     const gb = (m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox))!;
     const gs = gb.getSize(new THREE.Vector3()).multiply(m.getWorldScale(new THREE.Vector3()));
     if (Math.max(gs.x, gs.y, gs.z) > 0.2) {
-      const line = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 32), edgeMat);
-      line.renderOrder = 3;
-      m.add(line);
+      const e = new THREE.EdgesGeometry(m.geometry, 32);
+      e.applyMatrix4(m.matrixWorld);
+      edges.push(e);
     }
   });
-  g.add(machine);
+  const ghost = mergeByMaterial(machine, { castShadow: false }).group;
+  ghost.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.receiveShadow = false;
+    m.renderOrder = 2;
+  });
+  if (edges.length) {
+    const lineGeo = mergeGeometries(edges, false);
+    edges.forEach((e) => e.dispose());
+    if (lineGeo) {
+      const line = new THREE.LineSegments(lineGeo, edgeMat);
+      line.renderOrder = 3;
+      ghost.add(line);
+    }
+  }
+  g.add(ghost);
 
   // Thin corner marks and a faint tint exactly around the footprint
   const fw = size.x + 0.1;

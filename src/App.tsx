@@ -52,7 +52,6 @@ import {
   createEmptyAlbum,
   CUISINES,
   CUISINE_ORDER,
-  getAlbumPage,
   getAlbumPageReward,
   getMenuRecipes,
   getNextCuisine,
@@ -88,7 +87,6 @@ import {
   STATION_INFO,
   applyChallengeProgress,
   applyQuickGoalProgress,
-  describeQuickGoal,
   findNearestMastery,
   generateQuickGoal,
   getQuickGoalChestReward,
@@ -209,6 +207,12 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
         equippedHatId:
           !parsed.playerLookV2 && (parsed.equippedHatId ?? 'hat_none') === 'hat_none' ? 'hat_toque' : (parsed.equippedHatId ?? base.equippedHatId),
         playerLookV2: true,
+        restaurantCash: Number.isFinite(parsed.restaurantCash) ? (parsed.restaurantCash as number) : base.restaurantCash,
+        personalWallet: Number.isFinite(parsed.personalWallet) ? (parsed.personalWallet as number) : base.personalWallet,
+        restaurantLevel:
+          Number.isFinite(parsed.restaurantLevel) && (parsed.restaurantLevel as number) >= 1
+            ? Math.floor(parsed.restaurantLevel as number)
+            : base.restaurantLevel,
         unlockedSpecialtyLines: Array.isArray(parsed.unlockedSpecialtyLines)
           ? parsed.unlockedSpecialtyLines
           : base.unlockedSpecialtyLines,
@@ -294,6 +298,13 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
       hasExisting: true,
     };
   } catch {
+    // Never silently throw a career away: keep the unreadable save so it can be recovered
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) localStorage.setItem(`${STORAGE_KEY}_corrupt_${Date.now()}`, raw);
+    } catch {
+      /* storage unavailable */
+    }
     return { state: createInitialSaveState(), hasExisting: false };
   }
 }
@@ -391,12 +402,18 @@ export default function App() {
     return cb;
   };
 
+  // saveRef is the source of truth and is updated synchronously, so code that reads it right after
+  // a commit (the engine, follow-up toasts) never sees a stale save. React state just mirrors it.
   const commitSave = useCallback((updater: (prev: SaveState) => SaveState) => {
-    setSave((prev) => {
-      const next = updater(prev);
-      saveRef.current = next;
-      return next;
-    });
+    const prev = saveRef.current;
+    const next = updater(prev);
+    if (next === prev) return;
+    // Safety net: a purchase can never push money below zero or corrupt it (double taps, stale checks)
+    const broke = (k: 'restaurantCash' | 'personalWallet') =>
+      !Number.isFinite(next[k]) || (next[k] < 0 && next[k] < prev[k]);
+    if (broke('restaurantCash') || broke('personalWallet')) return;
+    saveRef.current = next;
+    setSave(next);
   }, []);
 
   const showToast = useCallback((title: string, subtitle: string) => {
@@ -1266,7 +1283,7 @@ export default function App() {
   const handleTesterLevelUp = useCallback(() => {
     commitSave((prev) => ({ ...prev, restaurantLevel: prev.restaurantLevel + 1, xp: 0 }));
     sound.playLevelUp();
-    showToast('🧪 Level up', `Restaurant Level ${saveRef.current.restaurantLevel + 1}`);
+    showToast('🧪 Level up', `Restaurant Level ${saveRef.current.restaurantLevel}`);
   }, [commitSave, showToast]);
 
   const claimableChallenges = countClaimableChallenges(save.dailyChallenges);
@@ -1514,7 +1531,11 @@ export default function App() {
     autoPromptedDateRef.current = null;
     setDayReport(null);
     setOfflineReward(null);
-    localStorage.removeItem(STORAGE_KEY);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      /* storage unavailable */
+    }
     engineRef.current?.clearHeldDish();
     engineRef.current?.syncDynamicWorld(true);
     setDrawerTab('none');
