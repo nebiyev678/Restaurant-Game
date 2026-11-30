@@ -4585,8 +4585,12 @@ export class RestaurantWorldEngine {
     const apply = (mats: THREE.MeshStandardMaterial[], fade: number) => {
       const see = fade < 0.98;
       for (const m of mats) {
-        // No needsUpdate: 'transparent' isn't part of the shader program, so flipping it needs no re-init
-        if (m.transparent !== see) m.transparent = see;
+        // needsUpdate is required: three.js bakes an OPAQUE define (alpha forced to 1) into the shader
+        // from 'transparent', so the program must be rebuilt when the wall starts or stops fading
+        if (m.transparent !== see) {
+          m.transparent = see;
+          m.needsUpdate = true;
+        }
         m.opacity = see ? fade : 1;
         m.depthWrite = fade > 0.6;
       }
