@@ -8,6 +8,7 @@
  * for the player. Simple priority rules prevent cars blocking each other forever.
  */
 import * as THREE from 'three';
+import { disposeObject } from './dispose';
 import { VEHICLE_CATALOG } from './data';
 import { CharacterParts, createVehicleMesh } from './models';
 import { applyCharacterKinematics } from './npcPhysics';
@@ -192,7 +193,7 @@ export class ParkingTraffic {
       if (car.state === 'parked') continue;
       this.driveCar(car, dt, player);
       if (car.state === 'departing' && car.pathIdx >= car.path.length) {
-        this.hooks.scene.remove(car.group);
+        disposeObject(car.group);
         this.cars.splice(i, 1);
       }
     }

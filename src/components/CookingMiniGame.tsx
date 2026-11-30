@@ -52,7 +52,6 @@ export const CookingMiniGame: React.FC<CookingMiniGameProps> = ({
   const [stepIndex, setStepIndex] = useState<number>(1);
   const completedRef = useRef(false);
   const [gaugePos, setGaugePos] = useState<number>(0); // 0..100
-  const [qualityBonus, setQualityBonus] = useState<number>(1.0);
   const [timingResult, setTimingResult] = useState<'none' | 'perfect' | 'good'>('none');
   const dirRef = useRef<number>(1);
   const animRef = useRef<number>(0);
@@ -113,7 +112,6 @@ export const CookingMiniGame: React.FC<CookingMiniGameProps> = ({
       }
       // Good timing = 2 stars; the optional "Perfect!" tap on the machine adds the third
       const bonus = inSweet ? 1.15 : 1.0;
-      setQualityBonus(bonus);
       setTimingResult(inSweet ? 'perfect' : 'good');
       setStepIndex(2);
       // Dish goes straight into the chef's hands after a short "Perfect!" flash

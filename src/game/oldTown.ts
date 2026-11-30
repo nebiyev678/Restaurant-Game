@@ -276,28 +276,6 @@ function createSandstoneTexture(aniso: number) {
   return finishTexture(c, aniso);
 }
 
-/** Red brick herringbone for the home courtyard (one tile ≈ 1.6 m). */
-function createHerringboneTexture(aniso: number) {
-  const { c, ctx } = makeCanvas(256, 256);
-  const rnd = seeded(41);
-  ctx.fillStyle = '#6e4a3a';
-  ctx.fillRect(0, 0, 256, 256);
-  const tones = ['#b5654a', '#a85a41', '#c0715a', '#9c5039', '#b86b4f'];
-  const L = 64;
-  const W = 32;
-  for (let i = -8; i < 16; i++) {
-    for (let j = -8; j < 16; j++) {
-      const bx = i * W + j * W;
-      const by = j * W - i * W;
-      ctx.fillStyle = tones[Math.floor(rnd() * tones.length)];
-      ctx.fillRect(bx + 2, by + 2, L - 4, W - 4);
-      ctx.fillStyle = tones[Math.floor(rnd() * tones.length)];
-      ctx.fillRect(bx + L - W + 2, by + W + 2, W - 4, L - 4);
-    }
-  }
-  return finishTexture(c, aniso);
-}
-
 /** Soft warm radial glow used for lantern light pools on the ground. */
 function createGlowTexture() {
   const { c, ctx } = makeCanvas(128, 128);
@@ -512,7 +490,6 @@ export class OldTownExterior {
   private night = 0;
   private time = 0;
   private clockMat: THREE.MeshStandardMaterial | null = null;
-  private pondWater: THREE.Mesh | null = null;
   private ducks: THREE.Group[] = [];
 
   build(maxAniso: number): OldTownBuildResult {
@@ -1350,7 +1327,6 @@ export class OldTownExterior {
     water.scale.set(P.rx, P.rz, 1);
     water.position.set(P.x, 0.02, P.z);
     g.add(water);
-    this.pondWater = water;
     const rim = new THREE.Mesh(new THREE.RingGeometry(1.0, 1.07, 48), new THREE.MeshStandardMaterial({ color: '#bfb39b', roughness: 0.85 }));
     rim.rotation.x = -Math.PI / 2;
     rim.scale.set(P.rx, P.rz, 1);
