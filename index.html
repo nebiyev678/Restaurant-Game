@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Restaurant Empire: Chef to Millionaire</title>
     <meta name="description" content="3D restaurant simulation and life progression game. Cook dishes, serve customers, expand your dining empire, hire staff, and upgrade your outfits, cars, and luxury homes." />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="#1a2238" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -21,6 +21,14 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
   <body class="bg-slate-950 text-slate-50 overflow-hidden select-none">
+    <!-- Shown instantly while the game's code downloads; LoadingScreen.tsx takes over and removes it -->
+    <div id="boot-splash" style="position:fixed;inset:0;z-index:90;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;background:radial-gradient(120% 60% at 50% 0%,rgba(246,185,65,.22) 0%,rgba(246,185,65,0) 55%),radial-gradient(90% 50% at 50% 100%,rgba(194,82,45,.28) 0%,rgba(194,82,45,0) 60%),#1a2238;color:#f7f0e1;font-family:Outfit,system-ui,sans-serif;text-align:center">
+      <div style="position:absolute;top:0;left:50%;width:2px;height:9vh;margin-left:-1px;background:#0d1222"></div>
+      <div style="position:absolute;top:calc(9vh + 18px);left:50%;width:240px;height:160px;margin-left:-120px;border-radius:50%;background:radial-gradient(closest-side,rgba(255,214,140,.5),rgba(255,214,140,0))"></div>
+      <div style="position:absolute;top:9vh;left:50%;width:68px;height:30px;margin-left:-34px;border-radius:34px 34px 6px 6px;background:linear-gradient(180deg,#e08a4a,#b4572a)"></div>
+      <div style="font-weight:800;font-size:clamp(34px,10vw,54px);line-height:.95;letter-spacing:-.02em;text-shadow:0 3px 0 #c2522d;margin-top:calc(9vh + 30px + 11vh)">Restaurant Empire</div>
+      <div style="margin-top:10px;font-weight:600;font-size:16px;color:#f6b941">Chef to Millionaire</div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

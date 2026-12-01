@@ -597,6 +597,18 @@ export class RestaurantWorldEngine {
   private fpsFrames = 0;
   private slowWindows = 0;
 
+  /** Loading screen hooks: resolve when the chef model and the food models have loaded (or failed). */
+  public chefReady: Promise<void> = Promise.resolve();
+  public foodReady: Promise<void> = Promise.resolve();
+  private warmPromise: Promise<unknown> = Promise.resolve();
+  /** Resolves when the shaders of everything on screen have compiled. */
+  public warmUp(): Promise<void> {
+    return this.warmPromise.then(
+      () => undefined,
+      () => undefined
+    );
+  }
+
   constructor(
     container: HTMLElement,
     saveRef: { current: SaveState },
@@ -610,13 +622,13 @@ export class RestaurantWorldEngine {
     this.syncDynamicWorld(true);
     this.bindEvents();
     this.startLoop();
-    loadChefRig()
+    this.chefReady = loadChefRig()
       .then((rig) => {
         if (!this.disposed) this.attachChefRig(rig);
       })
       .catch((err) => console.warn('Chef model failed to load, keeping the simple chef', err));
     // Detailed food models arrive a moment later: refresh dishes already on screen
-    loadFoodModels().then(() => {
+    this.foodReady = loadFoodModels().then(() => {
       if (this.disposed) return;
       if (this.heldRecipe) this.setHeldDish(this.heldRecipe, this.heldQuality);
       for (const [key, job] of this.cookJobs) if (job.done) this.placeDishOnStation(key.split(':')[0] as StationType, job);
@@ -4439,7 +4451,7 @@ export class RestaurantWorldEngine {
         }
       }
     });
-    r.compileAsync(this.scene, this.camera).catch(() => {});
+    this.warmPromise = r.compileAsync(this.scene, this.camera).catch(() => {});
   }
 
   /**
