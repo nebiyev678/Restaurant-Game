@@ -174,6 +174,13 @@ import {
 
 // Pre-allocated math helpers (zero GC in loop)
 const _v1 = new THREE.Vector3();
+/** Counter runs filling the gaps between the machines on the kitchen's cooking line. */
+const KITCHEN_GAPS: { z: number; len: number; top: 'steel' | 'butcher' }[] = [
+  { z: -3.195, len: 0.44, top: 'steel' },
+  { z: -0.84, len: 0.57, top: 'butcher' },
+  { z: 1.5, len: 0.69, top: 'steel' },
+  { z: 3.705, len: 0.5, top: 'steel' },
+];
 const _v2 = new THREE.Vector3();
 const _ndc = new THREE.Vector2();
 const STATION_TYPES: StationType[] = ['grill', 'prep', 'fryer', 'oven', 'bar', 'specialty'];
@@ -475,6 +482,8 @@ export class RestaurantWorldEngine {
     swaps: { mesh: THREE.Mesh; orig: THREE.Material | THREE.Material[] }[];
     clones: THREE.Material[];
     scan: THREE.Mesh;
+    /** False until the clipped shaders have compiled in the background (no first-frame stall). */
+    ready: boolean;
   }[] = [];
   private lockedCuisineKey = '';
   /** What the "Next" pill suggests, and where its soft floor ring sits. */
@@ -1486,9 +1495,13 @@ export class RestaurantWorldEngine {
       const cuisineKey = `${save.activeCuisine ?? 'bistro'}|${tierInfo.tier}`;
       const ghosts = !force && this.lockedCuisineKey === cuisineKey ? new Map(this.lockedPreviews.map((l) => [l.type, l.mesh])) : null;
       this.finishAllMaterializing();
+      const newLook = force || this.lockedCuisineKey !== cuisineKey;
       this.rebuildRestaurant(tierInfo.tier, tierInfo.tableCount);
       this.lockedCuisineKey = cuisineKey;
-      this.prewarmGpu();
+      // Full prewarm only when the whole look is new (first load, another cuisine/size). A purchase reuses
+      // cached machines and kitchen pieces whose shaders are already built, and walking every material
+      // in the scene again cost ~75 ms right at the unlock moment.
+      if (newLook) this.prewarmGpu();
       if (ghosts) {
         for (const [type, ghost] of ghosts) {
           const machine = this.stationMeshes.get(type);
@@ -4005,9 +4018,69 @@ export class RestaurantWorldEngine {
    * the heat stations, open shelves and a utensil rail over prep, storage, industrial lamps, an ingredient
    * rack and a ticket gantry over the pass. Baked into a few merged meshes; wall-mounted parts fade with their wall.
    */
+  // The kitchen's baked furniture only depends on the room size and pass position, so it's built once
+  // and reused on every rebuild (each purchase rebuilds the restaurant; this was ~1/3 of that freeze)
+  private kitchenMeshCache: {
+    key: string;
+    lower: THREE.Group;
+    left: { group: THREE.Group; materials: THREE.MeshStandardMaterial[] };
+    back: { group: THREE.Group; materials: THREE.MeshStandardMaterial[] };
+  } | null = null;
+
   private buildKitchenInterior(minX: number, minZ: number, maxZ: number, lampColor: string) {
     const wallX = minX + 0.28; // inner face of the left wall
     const backZ = minZ + 0.28; // inner face of the back wall
+    const floorY = 0.1;
+    const pantryZ = 6.27;
+    const backCounterX = minX + 4.25;
+
+    // Colliders: counters in the gaps between machines, pantry, ingredient rack, back counter
+    for (const gp of KITCHEN_GAPS) {
+      this.restaurantColliders.push({ kind: 'aabb', minX: wallX, maxX: wallX + 1.1, minZ: gp.z - gp.len / 2, maxZ: gp.z + gp.len / 2 });
+    }
+    this.restaurantColliders.push({ kind: 'aabb', minX: wallX, maxX: wallX + 0.64, minZ: pantryZ - 0.42, maxZ: Math.min(maxZ - 0.28, pantryZ + 0.42) });
+    this.restaurantColliders.push({ kind: 'aabb', minX: minX + 1.8, maxX: minX + 2.84, minZ: backZ, maxZ: backZ + 0.5 });
+    this.restaurantColliders.push({ kind: 'aabb', minX: backCounterX - 0.6, maxX: backCounterX + 0.6, minZ: backZ, maxZ: backZ + 0.66 });
+
+    // Warm industrial lamps between the hoods, and on the back wall (glows are per rebuild: theme colour)
+    const lampSpots: { x: number; y: number; z: number; rotY: number }[] = [
+      { x: wallX, y: 2.2, z: -3.195, rotY: Math.PI / 2 },
+      { x: wallX, y: 2.2, z: -0.84, rotY: Math.PI / 2 },
+      { x: wallX, y: 2.25, z: 3.705, rotY: Math.PI / 2 },
+      { x: minX + 2.32, y: 2.3, z: backZ, rotY: 0 },
+      { x: minX + 3.2, y: 2.3, z: backZ, rotY: 0 },
+    ];
+    for (const sp of lampSpots) {
+      const fx = Math.sin(sp.rotY) * 0.34;
+      const fz = Math.cos(sp.rotY) * 0.34;
+      const halo = createGlowSprite(lampColor, 0.45, 0.32, this.cozyGlows);
+      halo.position.set(sp.x + fx, sp.y - 0.04, sp.z + fz);
+      const pool = createLightPool(lampColor, 0.75, 0.16, this.cozyGlows);
+      pool.rotation.set(0, sp.rotY, 0);
+      pool.position.set(sp.x + Math.sin(sp.rotY) * 0.02, sp.y - 0.25, sp.z + Math.cos(sp.rotY) * 0.02);
+      this.restaurantGroup.add(halo, pool);
+    }
+
+    const key = `${minX}|${minZ}|${maxZ}|${this.passPos.x}|${this.passPos.z}`;
+    if (this.kitchenMeshCache?.key !== key) {
+      this.kitchenMeshCache = { key, ...this.buildKitchenMeshes(minX, minZ, maxZ, lampSpots) };
+    }
+    const k = this.kitchenMeshCache;
+    this.restaurantGroup.add(k.lower, k.left.group, k.back.group);
+    this.leftWallMats.push(...k.left.materials);
+    this.backWallMats.push(...k.back.materials);
+  }
+
+  /** The kitchen furniture, baked into a few meshes (geometry kept alive for reuse across rebuilds). */
+  private buildKitchenMeshes(
+    minX: number,
+    minZ: number,
+    maxZ: number,
+    lampSpots: { x: number; y: number; z: number; rotY: number }[]
+  ) {
+    void maxZ;
+    const wallX = minX + 0.28;
+    const backZ = minZ + 0.28;
     const floorY = 0.1;
     const onLeft = (o: THREE.Object3D, z: number, y = floorY, out = 0) => {
       o.rotation.y = Math.PI / 2;
@@ -4019,34 +4092,21 @@ export class RestaurantWorldEngine {
     const backUpper = new THREE.Group();
 
     // Counters in the gaps between machines (cooking line reads as one continuous run)
-    const gaps: { z: number; len: number; top: 'steel' | 'butcher'; board?: boolean }[] = [
-      { z: -3.195, len: 0.44, top: 'steel' },
-      { z: -0.84, len: 0.57, top: 'butcher', board: true },
-      { z: 1.5, len: 0.69, top: 'steel' },
-      { z: 3.705, len: 0.5, top: 'steel' },
-    ];
-    for (const gp of gaps) {
-      lower.add(onLeft(createCounterRun(gp.len, { depth: 1.06, top: gp.top }), gp.z));
-      this.restaurantColliders.push({ kind: 'aabb', minX: wallX, maxX: wallX + 1.1, minZ: gp.z - gp.len / 2, maxZ: gp.z + gp.len / 2 });
-    }
+    for (const gp of KITCHEN_GAPS) lower.add(onLeft(createCounterRun(gp.len, { depth: 1.06, top: gp.top }), gp.z));
     const board = createCuttingBoard();
     board.rotation.y = Math.PI / 2;
     board.scale.setScalar(0.85);
     board.position.set(wallX + 0.6, floorY + 0.94, -0.84);
     lower.add(board);
     // Tall pantry closing the run at the front corner
-    const pantryZ = 6.27;
-    lower.add(onLeft(createTallPantry(0.8, 0.6), pantryZ));
-    this.restaurantColliders.push({ kind: 'aabb', minX: wallX, maxX: wallX + 0.64, minZ: pantryZ - 0.42, maxZ: Math.min(maxZ - 0.28, pantryZ + 0.42) });
+    lower.add(onLeft(createTallPantry(0.8, 0.6), 6.27));
 
     // Back wall: ingredient rack, butcher-block prep counter with cabinets above, spice shelf over the bin
     const rack = createIngredientRack(1.0, 0.46);
     rack.position.set(minX + 2.32, floorY, backZ);
     lower.add(rack);
-    this.restaurantColliders.push({ kind: 'aabb', minX: minX + 1.8, maxX: minX + 2.84, minZ: backZ, maxZ: backZ + 0.5 });
     const backCounterX = minX + 4.25;
-    lower.add(Object.assign(createCounterRun(1.18, { depth: 0.62, top: 'butcher' }), {}).translateX(backCounterX).translateY(floorY).translateZ(backZ));
-    this.restaurantColliders.push({ kind: 'aabb', minX: backCounterX - 0.6, maxX: backCounterX + 0.6, minZ: backZ, maxZ: backZ + 0.66 });
+    lower.add(createCounterRun(1.18, { depth: 0.62, top: 'butcher' }).translateX(backCounterX).translateY(floorY).translateZ(backZ));
     const bowlBoard = createCuttingBoard();
     bowlBoard.position.set(backCounterX - 0.2, floorY + 0.94, backZ + 0.34);
     lower.add(bowlBoard);
@@ -4073,27 +4133,12 @@ export class RestaurantWorldEngine {
     // Rail with ladles and copper pans over the counter between fryer and oven
     leftUpper.add(onLeft(createUtensilRail(0.66), 1.5, 1.72));
 
-    // Warm industrial lamps between the hoods, and on the back wall
-    const lampSpots: { x: number; y: number; z: number; rotY: number }[] = [
-      { x: wallX, y: 2.2, z: -3.195, rotY: Math.PI / 2 },
-      { x: wallX, y: 2.2, z: -0.84, rotY: Math.PI / 2 },
-      { x: wallX, y: 2.25, z: 3.705, rotY: Math.PI / 2 },
-      { x: minX + 2.32, y: 2.3, z: backZ, rotY: 0 },
-      { x: minX + 3.2, y: 2.3, z: backZ, rotY: 0 },
-    ];
+    // Lamp bodies
     for (const sp of lampSpots) {
       const lamp = createIndustrialLamp();
       lamp.rotation.y = sp.rotY;
       lamp.position.set(sp.x, sp.y, sp.z);
       (sp.rotY === 0 ? backUpper : leftUpper).add(lamp);
-      const fx = Math.sin(sp.rotY) * 0.34;
-      const fz = Math.cos(sp.rotY) * 0.34;
-      const halo = createGlowSprite(lampColor, 0.45, 0.32, this.cozyGlows);
-      halo.position.set(sp.x + fx, sp.y - 0.04, sp.z + fz);
-      const pool = createLightPool(lampColor, 0.75, 0.16, this.cozyGlows);
-      pool.rotation.set(0, sp.rotY, 0);
-      pool.position.set(sp.x + Math.sin(sp.rotY) * 0.02, sp.y - 0.25, sp.z + Math.cos(sp.rotY) * 0.02);
-      this.restaurantGroup.add(halo, pool);
     }
 
     // Serving zone: plate shelf and ticket rail over the pass
@@ -4122,14 +4167,20 @@ export class RestaurantWorldEngine {
       lower.add(strip);
     }
 
-    const bakedLower = mergeByMaterial(lower);
-    this.restaurantGroup.add(bakedLower.group);
-    const bakedLeft = mergeByMaterial(leftUpper, { cloneMaterials: true });
-    this.restaurantGroup.add(bakedLeft.group);
-    this.leftWallMats.push(...bakedLeft.materials);
-    const bakedBack = mergeByMaterial(backUpper, { cloneMaterials: true });
-    this.restaurantGroup.add(bakedBack.group);
-    this.backWallMats.push(...bakedBack.materials);
+    const bakedLower = mergeByMaterial(lower).group;
+    const left = mergeByMaterial(leftUpper, { cloneMaterials: true });
+    const back = mergeByMaterial(backUpper, { cloneMaterials: true });
+    for (const g of [bakedLower, left.group, back.group]) {
+      g.traverse((o) => {
+        const geo = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+        if (geo) geo.userData.keepAlive = true;
+      });
+    }
+    return {
+      lower: bakedLower,
+      left: { group: left.group, materials: left.materials as THREE.MeshStandardMaterial[] },
+      back: { group: back.group, materials: back.materials as THREE.MeshStandardMaterial[] },
+    };
   }
 
   /** Unlock moment: a glowing scan line sweeps up; the real machine builds below it while the hologram dissolves above. */
@@ -4157,7 +4208,6 @@ export class RestaurantWorldEngine {
       m.material = Array.isArray(orig) ? orig.map(clip) : clip(orig);
       swaps.push({ mesh: m, orig });
     });
-    for (const mat of parts.ghost) mat.clippingPlanes = [ghostPlane];
     this.restaurantGroup.add(ghost);
     const scanGeo = new THREE.PlaneGeometry(size.x + 0.12, size.z + 0.12);
     scanGeo.rotateX(-Math.PI / 2);
@@ -4167,9 +4217,49 @@ export class RestaurantWorldEngine {
     );
     scan.position.set(c.x, box.min.y, c.z);
     scan.renderOrder = 4;
+    scan.visible = false;
     this.restaurantGroup.add(scan);
     sound.playMaterialize();
-    this.materializing.push({ type, ghost, machine, t: 0, y0: box.min.y, y1: box.max.y + 0.02, x: c.x, z: c.z, buildPlane, ghostPlane, swaps, clones, scan });
+    const entry = { type, ghost, machine, t: 0, y0: box.min.y, y1: box.max.y + 0.02, x: c.x, z: c.z, buildPlane, ghostPlane, swaps, clones, scan, ready: false };
+    this.materializing.push(entry);
+
+    // Clipping planes need new shader variants. Compiling them on the first frame they're drawn froze
+    // the game for a moment, so compile in the background first (the hologram keeps showing meanwhile).
+    // The ghost's own materials get their planes only once ready; a stand-in with cloned materials
+    // warms the shared program cache for them.
+    machine.visible = false;
+    const warm = new THREE.Group();
+    const ghostStandIn = ghost.clone();
+    const standInMats: THREE.Material[] = [];
+    ghostStandIn.traverse((o) => {
+      const m = o as THREE.Mesh & THREE.LineSegments;
+      if (!(m.isMesh || m.isLine) || Array.isArray(m.material)) return;
+      if (!parts.ghost.includes(m.material)) return;
+      const k = m.material.clone();
+      k.clippingPlanes = [ghostPlane];
+      standInMats.push(k);
+      m.material = k;
+    });
+    warm.add(ghostStandIn);
+    const reveal = () => {
+      standInMats.forEach((mm) => mm.dispose());
+      if (this.disposed || !this.materializing.includes(entry)) return;
+      for (const mat of parts.ghost) mat.clippingPlanes = [ghostPlane];
+      machine.visible = true;
+      scan.visible = true;
+      entry.ready = true;
+    };
+    if (this.isSoftwareGl) {
+      reveal();
+      return;
+    }
+    Promise.all([
+      this.renderer.compileAsync(machine, this.camera, this.scene),
+      this.renderer.compileAsync(warm, this.camera, this.scene),
+      this.renderer.compileAsync(scan, this.camera, this.scene),
+    ])
+      .catch(() => {})
+      .then(reveal);
   }
 
   private updateMaterializing(dt: number) {
@@ -4178,6 +4268,7 @@ export class RestaurantWorldEngine {
         m.t = 99; // the kitchen was rebuilt meanwhile
         continue;
       }
+      if (!m.ready) continue;
       m.t += dt;
       const DUR = 1.05;
       const k = Math.min(1, m.t / DUR);
@@ -4207,6 +4298,7 @@ export class RestaurantWorldEngine {
   }
 
   private endMaterialize(m: (typeof this.materializing)[number]) {
+    m.machine.visible = true;
     for (const sw of m.swaps) sw.mesh.material = sw.orig;
     for (const c of m.clones) c.dispose();
     m.ghost.removeFromParent();

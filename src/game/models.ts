@@ -2626,17 +2626,39 @@ function addCabinetFeet(group: THREE.Group, halfW: number, halfD: number) {
 }
 
 // 3D Kitchen Station Models styled after reference prop sheets (oak, cream, crimson & brushed steel)
+/** Marks every geometry under a cached template so disposeObject() leaves it on the GPU. */
+function keepGeometriesAlive(root: THREE.Object3D) {
+  root.traverse((o) => {
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (g) g.userData.keepAlive = true;
+  });
+}
+
+// Baked machines are built once per (type, upgrade level) and cloned after that: every purchase
+// rebuilds the kitchen, and generating + merging the rounded geometry again was a visible freeze.
+const bakedStationCache = new Map<string, THREE.Group>();
+
 export function createKitchenStationMesh(type: StationType, level = 1, bake = true): THREE.Group {
-  // Chunky toy-style machines (chunkyStations.ts); the upgrade looks restyle them by material name
+  if (bake) {
+    const key = `${type}|${level}`;
+    let template = bakedStationCache.get(key);
+    if (!template) {
+      // Chunky toy-style machines (chunkyStations.ts); the upgrade looks restyle them by material name
+      const chunky = createChunkyStation(type);
+      applyEquipmentLook(chunky, type, level);
+      // Bake into one mesh per material once the upgrade look is applied: a machine was 26–131 separate
+      // draw calls (each drawn again for shadows); the materials, and so the looks, stay the same objects
+      template = mergeByMaterial(chunky, { castShadow: true }).group;
+      template.name = chunky.name;
+      template.userData = { ...chunky.userData };
+      keepGeometriesAlive(template);
+      bakedStationCache.set(key, template);
+    }
+    return template.clone(); // shares geometry and materials
+  }
   const chunky = createChunkyStation(type);
   applyEquipmentLook(chunky, type, level);
-  if (!bake) return chunky;
-  // Bake into one mesh per material once the upgrade look is applied: a machine was 26–131 separate
-  // draw calls (each drawn again for shadows); the materials, and so the looks, stay the same objects
-  const { group } = mergeByMaterial(chunky, { castShadow: true });
-  group.name = chunky.name;
-  group.userData = { ...chunky.userData };
-  return group;
+  return chunky;
 }
 
 /** The previous, slimmer machine models (kept for reference). */
@@ -5085,13 +5107,56 @@ interface LockedFx {
  * gold padlock floating just above it. People walk through it (no collider).
  * Animate with updateLockedMachinePreview; set its look with setLockedPreviewState.
  */
-export function createLockedMachinePreview(type: StationType): THREE.Group {
-  const g = new THREE.Group();
-  g.name = 'LockedPreview';
-  // Unbaked: the hologram outlines only the big silhouette parts
+interface LockedGhostShape {
+  body: THREE.BufferGeometry;
+  outline: THREE.BufferGeometry | null;
+  box: THREE.Box3;
+}
+const lockedGhostCache = new Map<StationType, LockedGhostShape>();
+
+/**
+ * One baked hologram body + one outline per machine type, built once. Outlines only the shapes
+ * that define the silhouette (keeps the line count low on phones).
+ */
+function lockedGhostShape(type: StationType): LockedGhostShape {
+  const hit = lockedGhostCache.get(type);
+  if (hit) return hit;
   const machine = createKitchenStationMesh(type, 2, false);
   machine.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(machine);
+  const parts: THREE.BufferGeometry[] = [];
+  const edges: THREE.BufferGeometry[] = [];
+  machine.traverseVisible((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+    for (const name of Object.keys(src.attributes)) if (name !== 'position' && name !== 'normal') src.deleteAttribute(name);
+    src.applyMatrix4(m.matrixWorld);
+    parts.push(src);
+    const gb = (m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox))!;
+    const gs = gb.getSize(new THREE.Vector3()).multiply(m.getWorldScale(new THREE.Vector3()));
+    if (Math.max(gs.x, gs.y, gs.z) > 0.2) {
+      const e = new THREE.EdgesGeometry(m.geometry, 32);
+      e.applyMatrix4(m.matrixWorld);
+      edges.push(e);
+    }
+  });
+  const body = mergeGeometries(parts, false) ?? new THREE.BufferGeometry();
+  parts.forEach((p) => p.dispose());
+  const outline = edges.length ? mergeGeometries(edges, false) : null;
+  edges.forEach((e) => e.dispose());
+  body.userData.keepAlive = true;
+  if (outline) outline.userData.keepAlive = true;
+  const shape = { body, outline, box };
+  lockedGhostCache.set(type, shape);
+  return shape;
+}
+
+export function createLockedMachinePreview(type: StationType): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'LockedPreview';
+  const shape = lockedGhostShape(type);
+  const box = shape.box.clone();
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
 
@@ -5106,36 +5171,18 @@ export function createLockedMachinePreview(type: StationType): THREE.Group {
     depthWrite: false,
   });
   const edgeMat = new THREE.LineBasicMaterial({ color: '#c4f1ff', transparent: true, opacity: 0.85, depthWrite: false });
-  // Outline only the shapes that define the silhouette (keeps the line count low on phones).
-  // Everything is then baked: one hologram mesh + one outline per machine instead of ~40-60 + lines.
-  const edges: THREE.BufferGeometry[] = [];
-  machine.traverseVisible((o) => {
-    const m = o as THREE.Mesh;
-    if (!m.isMesh) return;
-    m.material = ghostMat;
-    const gb = (m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox))!;
-    const gs = gb.getSize(new THREE.Vector3()).multiply(m.getWorldScale(new THREE.Vector3()));
-    if (Math.max(gs.x, gs.y, gs.z) > 0.2) {
-      const e = new THREE.EdgesGeometry(m.geometry, 32);
-      e.applyMatrix4(m.matrixWorld);
-      edges.push(e);
-    }
-  });
-  const ghost = mergeByMaterial(machine, { castShadow: false }).group;
-  ghost.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (!m.isMesh) return;
-    m.receiveShadow = false;
-    m.renderOrder = 2;
-  });
-  if (edges.length) {
-    const lineGeo = mergeGeometries(edges, false);
-    edges.forEach((e) => e.dispose());
-    if (lineGeo) {
-      const line = new THREE.LineSegments(lineGeo, edgeMat);
-      line.renderOrder = 3;
-      ghost.add(line);
-    }
+  // The hologram body + outline geometry is shared (cached per machine type); each preview gets its
+  // own materials because their glow follows that preview's state
+  const ghost = new THREE.Group();
+  const ghostBody = new THREE.Mesh(shape.body, ghostMat);
+  ghostBody.castShadow = false;
+  ghostBody.receiveShadow = false;
+  ghostBody.renderOrder = 2;
+  ghost.add(ghostBody);
+  if (shape.outline) {
+    const line = new THREE.LineSegments(shape.outline, edgeMat);
+    line.renderOrder = 3;
+    ghost.add(line);
   }
   g.add(ghost);
 
