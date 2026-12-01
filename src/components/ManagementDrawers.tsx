@@ -98,6 +98,7 @@ interface ManagementDrawersProps {
   onToggleMusicMute: () => void;
   onSaveNow: () => void;
   onSetGraphicsQuality: (q: SaveState['graphicsQuality']) => void;
+  onToggleBatterySaver: () => void;
   onClaimChallenge: (id: string) => void;
   onClaimChallengeBonus: () => void;
   onToggleHaptics: () => void;
@@ -141,6 +142,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
   onToggleMusicMute,
   onSaveNow,
   onSetGraphicsQuality,
+  onToggleBatterySaver,
   onClaimChallenge,
   onClaimChallengeBonus,
   onToggleHaptics,
@@ -1606,6 +1608,28 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                     );
                   })}
                 </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex items-center justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-sm text-white">🔋 Battery Saver</p>
+                  <p className="text-xs text-slate-400">30 FPS and lighter effects. Keeps your phone cooler and the battery lasting longer.</p>
+                </div>
+                <button
+                  role="switch"
+                  aria-checked={!!save.batterySaver}
+                  onClick={onToggleBatterySaver}
+                  className={`relative shrink-0 w-14 h-8 rounded-full transition-colors cursor-pointer ${
+                    save.batterySaver ? 'bg-emerald-500' : 'bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 left-1 w-6 h-6 rounded-full bg-white shadow transition-transform ${
+                      save.batterySaver ? 'translate-x-6' : ''
+                    }`}
+                  />
+                  <span className="sr-only">Battery Saver</span>
+                </button>
               </div>
 
               <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex items-center justify-between gap-3">

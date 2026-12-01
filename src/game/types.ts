@@ -479,6 +479,8 @@ export interface SaveState {
   graphicsQuality: 'auto' | 'low' | 'medium' | 'high';
   /** Vibration feedback on supported (Android) devices. */
   hapticsEnabled: boolean;
+  /** 30 FPS and lighter rendering to keep phones cool (Settings). */
+  batterySaver?: boolean;
   /** Orders served per recipe (drives Bronze / Silver / Gold mastery). */
   recipeMastery: Partial<Record<RecipeId, number>>;
   /** Today's three challenges (refresh each real day). */

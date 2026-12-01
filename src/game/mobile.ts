@@ -29,8 +29,9 @@ export function detectAutoQuality(): ResolvedQuality {
   const touch = isTouchDevice();
   if (!touch) return cores >= 4 ? 'high' : 'medium';
   if (memory <= 2 || cores <= 4) return 'low';
-  if (memory <= 4 || cores <= 6) return 'medium';
-  return 'high';
+  // Phones top out at Medium on Auto: High (2x resolution, 4x MSAA post pass, soft 2048 shadows)
+  // looks only slightly better on a small screen but makes the phone run hot. High stays selectable.
+  return 'medium';
 }
 
 export function resolveQuality(q: GraphicsQuality | undefined): ResolvedQuality {
