@@ -44,7 +44,7 @@ export const QUALITY_PRESETS: Record<
   { pixelRatioCap: number; shadows: boolean; shadowMapSize: number; softShadows: boolean; postFx: 'off' | 'lite' | 'full' }
 > = {
   low: { pixelRatioCap: 1, shadows: false, shadowMapSize: 512, softShadows: false, postFx: 'off' },
-  medium: { pixelRatioCap: 1.5, shadows: true, shadowMapSize: 1024, softShadows: false, postFx: 'lite' },
+  medium: { pixelRatioCap: 1.5, shadows: true, shadowMapSize: 1024, softShadows: false, postFx: 'off' },
   high: { pixelRatioCap: 2, shadows: true, shadowMapSize: 2048, softShadows: true, postFx: 'full' },
 };
 

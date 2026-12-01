@@ -339,6 +339,7 @@ export class RestaurantWorldEngine {
 
   private frameId = 0;
   private disposed = false;
+  private contextLost = false;
   private static readonly CHEF_SCALE = 1.0;
   private clock = new THREE.Clock();
   private paused = false;
@@ -1108,7 +1109,7 @@ export class RestaurantWorldEngine {
     if (!this.guidePos) return null;
     const w = this.renderer.domElement.clientWidth;
     const h = this.renderer.domElement.clientHeight;
-    const v = this.guidePos.clone().project(this.camera);
+    const v = _v1.copy(this.guidePos).project(this.camera);
     const behind = v.z > 1;
     let x = v.x;
     let y = v.y;
@@ -3317,6 +3318,33 @@ export class RestaurantWorldEngine {
       this.renderer.setPixelRatio(this.currentPixelRatio());
     };
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+
+    const onContextRestored = () => {
+      if (this.disposed) return;
+      this.contextLost = false;
+      this.lastFrameAt = 0;
+      this.scene.environment?.dispose();
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+      this.renderer.shadowMap.needsUpdate = true;
+      if (this.postFx) {
+        const level = this.postFx.getLevel();
+        this.postFx.dispose();
+        this.postFx = new PostFx(this.renderer, this.scene, this.camera, level);
+      }
+      onResize();
+      if (!this.isSoftwareGl) {
+        this.renderer.compile(this.scene, this.camera);
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
@@ -3326,6 +3354,8 @@ export class RestaurantWorldEngine {
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
     dom.addEventListener('wheel', onWheel, { passive: true });
+    dom.addEventListener('webglcontextlost', onContextLost);
+    dom.addEventListener('webglcontextrestored', onContextRestored);
 
     this.cleanupListeners = () => {
       window.removeEventListener('keydown', onKeyDown);
@@ -3337,6 +3367,8 @@ export class RestaurantWorldEngine {
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
       dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
     };
   }
 
@@ -4489,6 +4521,11 @@ export class RestaurantWorldEngine {
   private startLoop() {
     const tick = () => {
       if (this.disposed) return;
+      if (this.contextLost || (typeof document !== 'undefined' && document.hidden)) {
+        this.clock.getDelta();
+        this.frameId = requestAnimationFrame(tick);
+        return;
+      }
       if (!this.isSoftwareGl) {
         const now = performance.now();
         // 2 ms of slack so a 60 Hz screen never skips frames at a 60 FPS cap
@@ -6390,6 +6427,12 @@ export class RestaurantWorldEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.cleanupListeners();
+    this.postFx?.dispose();
+    this.postFx = null;
+    this.scene.environment?.dispose();
+    this.scene.environment = null;
+    this.sunLight.shadow.map?.dispose();
+    this.sunLight.shadow.map = null;
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;

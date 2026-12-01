@@ -54,6 +54,7 @@ const GradeShader = {
 
 export class PostFx {
   private composer: EffectComposer;
+  private target: THREE.WebGLRenderTarget;
   private bloom: UnrealBloomPass;
   private grade: ShaderPass;
   private level: PostFxLevel;
@@ -63,11 +64,11 @@ export class PostFx {
     this.renderer = renderer;
     this.level = level;
     const size = renderer.getSize(new THREE.Vector2());
-    const target = new THREE.WebGLRenderTarget(size.x, size.y, {
+    this.target = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
-      samples: level === 'full' ? 4 : 2,
+      samples: level === 'full' ? 4 : 0,
     });
-    this.composer = new EffectComposer(renderer, target);
+    this.composer = new EffectComposer(renderer, this.target);
     this.composer.addPass(new RenderPass(scene, camera));
     // Bloom made bright steel (fridge top, hoods) flare into white blotches, so it stays off;
     // the pass is kept (disabled) in case a gentler, emissive-only glow is wanted later.
@@ -83,6 +84,11 @@ export class PostFx {
   setLevel(level: PostFxLevel) {
     if (level === this.level) return;
     this.level = level;
+    const nextSamples = level === 'full' ? 4 : 0;
+    if (this.target.samples !== nextSamples) {
+      this.target.samples = nextSamples;
+      this.target.dispose();
+    }
     const size = this.renderer.getSize(new THREE.Vector2());
     this.setSize(size.x, size.y);
   }
@@ -107,6 +113,8 @@ export class PostFx {
   dispose() {
     this.composer.dispose();
     this.bloom.dispose();
+    this.grade.dispose();
+    this.target.dispose();
   }
 }
 

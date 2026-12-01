@@ -22,13 +22,19 @@ const TAP_MAX_MOVE = 10;
  */
 export const FloatingJoystick: React.FC<FloatingJoystickProps> = ({ onMove, onTap, bottomInset = 96, side = 'left' }) => {
   const zoneRef = useRef<HTMLDivElement>(null);
+  const knobRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<{ id: number; ox: number; oy: number; t: number; maxMove: number } | null>(null);
   const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
-  const [knob, setKnob] = useState({ x: 0, y: 0 });
 
   const toLocal = (clientX: number, clientY: number) => {
     const rect = zoneRef.current!.getBoundingClientRect();
     return { x: clientX - rect.left, y: clientY - rect.top };
+  };
+
+  const setKnobTransform = (x: number, y: number) => {
+    if (knobRef.current) {
+      knobRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
@@ -39,7 +45,7 @@ export const FloatingJoystick: React.FC<FloatingJoystickProps> = ({ onMove, onTa
     const p = toLocal(e.clientX, e.clientY);
     pointerRef.current = { id: e.pointerId, ox: e.clientX, oy: e.clientY, t: performance.now(), maxMove: 0 };
     setOrigin(p);
-    setKnob({ x: 0, y: 0 });
+    setKnobTransform(0, 0);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -54,7 +60,7 @@ export const FloatingJoystick: React.FC<FloatingJoystickProps> = ({ onMove, onTa
       dx = (dx / dist) * RADIUS;
       dy = (dy / dist) * RADIUS;
     }
-    setKnob({ x: dx, y: dy });
+    setKnobTransform(dx, dy);
     const nx = dx / RADIUS;
     const ny = dy / RADIUS;
     const mag = Math.hypot(nx, ny);
@@ -73,7 +79,7 @@ export const FloatingJoystick: React.FC<FloatingJoystickProps> = ({ onMove, onTa
     const quick = performance.now() - ptr.t < TAP_MAX_MS && ptr.maxMove < TAP_MAX_MOVE;
     pointerRef.current = null;
     setOrigin(null);
-    setKnob({ x: 0, y: 0 });
+    setKnobTransform(0, 0);
     onMove(0, 0);
     if (quick && e.type === 'pointerup') onTap(e.clientX, e.clientY);
   };
@@ -108,8 +114,9 @@ export const FloatingJoystick: React.FC<FloatingJoystickProps> = ({ onMove, onTa
           <div className="relative w-28 h-28 rounded-full bg-slate-950/45 border border-slate-300/40 shadow-xl flex items-center justify-center">
             <div className="w-12 h-12 rounded-full border border-white/15" />
             <div
-              className="absolute w-12 h-12 rounded-full bg-amber-400 border-2 border-amber-100 shadow-lg"
-              style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
+              ref={knobRef}
+              className="absolute w-12 h-12 rounded-full bg-amber-400 border-2 border-amber-100 shadow-lg will-change-transform"
+              style={{ transform: 'translate3d(0px, 0px, 0)' }}
             />
           </div>
         </div>
