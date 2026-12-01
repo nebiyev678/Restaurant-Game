@@ -3306,8 +3306,8 @@ function CookTimerBadge({ bubble: b, compact }: { bubble: ProjectedBubble; compa
 }
 
 /* Shared HUD look: one surface colour, one border, one radius family, so every chip reads as one system. */
-const HUD_PILL = 'rounded-full bg-slate-950/85 border border-slate-700/70 shadow-md backdrop-blur-sm';
-const HUD_PANEL = 'rounded-2xl bg-slate-950/92 border border-slate-700/70 shadow-xl backdrop-blur-sm';
+const HUD_PILL = 'rounded-full bg-slate-950/85 border border-slate-700/70 shadow-md';
+const HUD_PANEL = 'rounded-2xl bg-slate-950/92 border border-slate-700/70 shadow-xl';
 
 function HudStat({ icon, value, label }: { icon: React.ReactNode; value: string; label: string }) {
   return (
