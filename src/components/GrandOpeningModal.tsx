@@ -61,7 +61,7 @@ export const GrandOpeningModal: React.FC<GrandOpeningModalProps> = ({ next, curr
                   <div key={id} className="rounded-xl bg-slate-900 border border-slate-800 p-1.5 text-center">
                     <PreviewThumb kind="recipe" id={id} alt={RECIPES[id].name} className="w-full h-14 rounded-lg" />
                     <p className="mt-1 text-[10px] font-semibold text-slate-200 leading-tight line-clamp-2">{RECIPES[id].name}</p>
-                    {starter && <p className="text-[9px] font-bold text-emerald-300">Free on day 1</p>}
+                    {starter && <p className="text-[10px] font-bold text-emerald-300">Free on day 1</p>}
                   </div>
                 );
               })}

@@ -89,7 +89,7 @@ export const QuickGoalChip: React.FC<QuickGoalChipProps> = ({ state, special, fl
               ))}
               <Gift className={`ml-0.5 ${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} ${chestNext ? 'text-yellow-300 animate-pulse' : 'text-slate-500'}`} />
             </div>
-            <span className={`font-mono-num font-bold text-amber-300 ${compact ? 'text-[9px]' : 'text-[10px]'}`}>
+            <span className={`font-mono-num font-bold text-amber-300 ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
               +${goal.reward.toLocaleString()}
             </span>
           </div>

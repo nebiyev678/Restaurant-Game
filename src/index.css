@@ -369,3 +369,33 @@ button,
     transition: none;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   UI accessibility basics (game-ui-ux pass)
+   --------------------------------------------------------------------------- */
+/* Keyboard / D-pad / gamepad focus: a clear ring, shown only for keyboard-style input (never on touch) */
+:focus-visible {
+  outline: 3px solid #fbbf24;
+  outline-offset: 2px;
+}
+canvas:focus-visible {
+  outline: none;
+}
+/* Small controls get an invisible ~44 px touch area without changing how they look.
+   The element must be positioned (relative/absolute). */
+.hit-area::before {
+  content: '';
+  position: absolute;
+  inset: -12px -8px;
+}
+/* Respect "remove animations" in the phone's settings for every looping or entrance effect */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
