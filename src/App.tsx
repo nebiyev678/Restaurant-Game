@@ -67,6 +67,7 @@ import { PreviewThumb } from './components/ItemPreview';
 import { LockedEquipmentPopup } from './components/LockedEquipmentPopup';
 import { ManagementDrawers } from './components/ManagementDrawers';
 import { TitleScreen } from './components/TitleScreen';
+import { LoadingScreen } from './components/LoadingScreen';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WelcomeBackModal } from './components/WelcomeBackModal';
 import { sound } from './game/audio';
@@ -462,6 +463,11 @@ export default function App() {
     sound.setMusicTheme(getEffectiveTheme(save).musicMood);
   }, [save.activeCafeThemeId, save.activeCuisine]);
 
+  // Loading screen: steps finished (see LOADING_STEPS) and whether it's fading out
+  const [bootDone, setBootDone] = useState(1); // the code has loaded: "Unpack the kitchen" is done
+  const [bootLeaving, setBootLeaving] = useState(false);
+  const [bootGone, setBootGone] = useState(false);
+
   // Mount Three.js engine once in isolated container
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -653,7 +659,40 @@ export default function App() {
     });
 
     engineRef.current = engine;
+
+    // Loading screen: the world is built ("Set the tables"); then wait for the chef and food models
+    // and for shaders to compile, so the title appears with everything already on screen. Each step
+    // has a time limit so a slow or missing file can never keep a player on the loading screen.
+    let bootCancelled = false;
+    const bootStart = performance.now();
+    setBootDone(2);
+    const within = (p: Promise<unknown>, ms: number) =>
+      Promise.race([p.catch(() => undefined), new Promise((r) => window.setTimeout(r, ms))]);
+    const frames = (n: number) =>
+      new Promise<void>((r) => {
+        const step = () => (n-- <= 0 ? r() : requestAnimationFrame(step));
+        requestAnimationFrame(step);
+      });
+    (async () => {
+      await within(engine.chefReady, 8000);
+      if (bootCancelled) return;
+      setBootDone(3);
+      await within(engine.foodReady, 8000);
+      if (bootCancelled) return;
+      setBootDone(4);
+      await within(engine.warmUp(), 4000);
+      await frames(2);
+      if (bootCancelled) return;
+      setBootDone(5);
+      // Let "Order up!" register for a moment, but never stretch a fast load past ~1.6 s in total
+      await new Promise((r) => window.setTimeout(r, Math.max(350, 1600 - (performance.now() - bootStart))));
+      if (bootCancelled) return;
+      setBootLeaving(true);
+      window.setTimeout(() => !bootCancelled && setBootGone(true), 550);
+    })();
+
     return () => {
+      bootCancelled = true;
       engine.dispose();
       engineRef.current = null;
     };
@@ -1885,6 +1924,7 @@ export default function App() {
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 
       {/* Title Screen */}
+      {!bootGone && <LoadingScreen done={bootDone} leaving={bootLeaving} />}
       {screen === 'title' && (
         <TitleScreen
           hasSavedCareer={hasSavedCareer}

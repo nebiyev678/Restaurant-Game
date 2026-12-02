@@ -6,7 +6,7 @@ const config = {
   webDir: 'dist',
   android: {
     allowMixedContent: false,
-    backgroundColor: '#0f172a',
+    backgroundColor: '#1a2238',
     // Release builds: no remote WebView debugging
     webContentsDebuggingEnabled: false,
   },
