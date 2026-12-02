@@ -8,6 +8,8 @@ interface TitleScreenProps {
   savedWealth: number;
   onStart: () => void;
   onResetAndStart: () => void;
+  /** Off while a dialog is open over the title, so Enter doesn't start the game behind it. */
+  keysEnabled?: boolean;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -16,8 +18,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   savedWealth,
   onStart,
   onResetAndStart,
+  keysEnabled = true,
 }) => {
   useEffect(() => {
+    if (!keysEnabled) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
@@ -26,7 +30,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onStart]);
+  }, [onStart, keysEnabled]);
 
   return (
     <div className="fixed inset-0 z-30 flex flex-col justify-between p-6 md:p-10 pointer-events-none bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-slate-950/65">
