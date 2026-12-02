@@ -16,9 +16,13 @@
     <meta property="og:description" content="3D restaurant simulation and life progression game. Build your culinary empire from a street-food bistro to a millionaire lifestyle." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <!-- Fonts are bundled with the app (public/fonts): preloaded so text and 3D signs render in them from the start -->
+    <link rel="preload" href="%BASE_URL%fonts/outfit.woff" as="font" type="font/woff" crossorigin />
+    <link rel="preload" href="%BASE_URL%fonts/plus-jakarta-sans.woff" as="font" type="font/woff" crossorigin />
+    <link rel="preload" href="%BASE_URL%fonts/jetbrains-mono.woff" as="font" type="font/woff" crossorigin />
+    <style>
+      @font-face { font-family: 'Outfit'; src: url('%BASE_URL%fonts/outfit.woff') format('woff'); font-weight: 100 900; font-display: swap; }
+    </style>
   </head>
   <body class="bg-slate-950 text-slate-50 overflow-hidden select-none">
     <!-- Shown instantly while the game's code downloads; LoadingScreen.tsx takes over and removes it -->

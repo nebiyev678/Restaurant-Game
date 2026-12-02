@@ -1,5 +1,29 @@
 @import "tailwindcss";
 
+/* Fonts ship inside the app (public/fonts, SIL Open Font License): the game looks the same offline and
+   never waits on a font download at start-up. Variable fonts: one file covers every weight. */
+@font-face {
+  font-family: 'Outfit';
+  src: url('/fonts/outfit.woff') format('woff');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('/fonts/plus-jakarta-sans.woff') format('woff');
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/jetbrains-mono.woff') format('woff');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 @layer base {
   :root {
     --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
