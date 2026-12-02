@@ -68,6 +68,7 @@ import { LockedEquipmentPopup } from './components/LockedEquipmentPopup';
 import { ManagementDrawers } from './components/ManagementDrawers';
 import { TitleScreen } from './components/TitleScreen';
 import { LoadingScreen } from './components/LoadingScreen';
+import { Overlay, closeTopOverlay } from './ui/OverlayStack';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WelcomeBackModal } from './components/WelcomeBackModal';
 import { sound } from './game/audio';
@@ -1518,14 +1519,12 @@ export default function App() {
 
   // Back action shared by Escape and the Android back button: close the top-most
   // overlay first, otherwise toggle pause (never drops the player out of the game).
+  // Every popup, panel and menu sits on the overlay stack (ui/OverlayStack): Back closes the top one.
   const handleBack = useCallback(() => {
     if (offlineReward) return; // must be collected
-    if (showDailyModal) setShowDailyModal(false);
-    else if (cookModal) setCookModal(null);
-    else if (drawerTab !== 'none') setDrawerTab('none');
-    else if (screen === 'playing') setScreen('paused');
-    else if (screen === 'paused') setScreen('playing');
-  }, [offlineReward, showDailyModal, cookModal, drawerTab, screen]);
+    if (closeTopOverlay()) return;
+    if (screen === 'playing') setScreen('paused');
+  }, [offlineReward, screen]);
   const handleBackRef = useRef(handleBack);
   handleBackRef.current = handleBack;
 
@@ -1946,6 +1945,7 @@ export default function App() {
 
       {/* Active Gameplay HUD (pointer-events-none wrapper, >=85% viewport unobstructed) */}
       {screen !== 'title' && designMode && (
+        <Overlay onClose={() => setDesignMode(false)} modal={false}>
         <DesignMode
           layout={save.layout}
           cash={save.restaurantCash}
@@ -1967,6 +1967,7 @@ export default function App() {
             setDesignMode(false);
           }}
         />
+        </Overlay>
       )}
 
       {screen !== 'title' && !designMode && (
@@ -2102,7 +2103,7 @@ export default function App() {
                       />
                     ))}
                   </span>
-                  <span className={`font-bold text-white whitespace-nowrap ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
+                  <span className={`font-bold text-white whitespace-nowrap ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
                     {b.label}
                   </span>
                   {b.locked && (
@@ -2324,6 +2325,7 @@ export default function App() {
               </div>
 
               {showStatus && (
+                <Overlay onClose={() => setShowStatus(false)} modal={false}>
                 <div className={`${HUD_PANEL} pointer-events-auto w-[min(92vw,320px)] p-3 animate-slide-in`} role="region" aria-label="Restaurant details">
                   <div className="flex items-center justify-between">
                     <span className="font-display font-extrabold text-white text-[13px]">Level {save.restaurantLevel}</span>
@@ -2361,6 +2363,7 @@ export default function App() {
                     </div>
                   )}
                 </div>
+                </Overlay>
               )}
 
               {hud.activeOrders.length > 0 && (
@@ -2675,7 +2678,7 @@ export default function App() {
               {save.dailySpecial && guideDone && !compact && (
                 <span
                   className={`flex items-center gap-1 rounded-full bg-amber-500/90 border border-amber-200 text-slate-950 font-bold shadow ${
-                    compact ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-0.5 text-[10px]'
+                    compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[10px]'
                   }`}
                   aria-label={`Dish of the day: ${RECIPES[save.dailySpecial].name}, plus ${Math.round(DAILY_SPECIAL_BONUS * 100)} percent price`}
                 >
@@ -2903,7 +2906,7 @@ export default function App() {
             <button
               onClick={() => setDockCollapsed((c) => !c)}
               aria-label={dockCollapsed ? 'Show menu' : 'Hide menu'}
-              className={`pointer-events-auto inline-flex items-center gap-1 rounded-full bg-slate-950/92 border border-slate-700 font-semibold text-slate-300 hover:text-white cursor-pointer ${
+              className={`hit-area relative pointer-events-auto inline-flex items-center gap-1 rounded-full bg-slate-950/92 border border-slate-700 font-semibold text-slate-300 hover:text-white cursor-pointer ${
                 compact ? 'h-5 px-2.5 text-[10px]' : 'px-3 py-1 text-[11px]'
               }`}
             >
@@ -2980,7 +2983,7 @@ export default function App() {
                         isFeatureUnlocked(item.id as FeatureId, save.restaurantLevel) ? '' : 'opacity-45'
                       } ${
                         compact
-                          ? 'flex flex-col items-center justify-center gap-0.5 w-[43px] h-11 rounded-xl text-[9px]'
+                          ? 'flex flex-col items-center justify-center gap-0.5 w-[46px] h-11 rounded-xl text-[10px]'
                           : 'flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs'
                       } ${active ? 'bg-amber-500 text-slate-950' : 'text-slate-200 hover:bg-slate-800'}`}
                     >
@@ -3031,6 +3034,7 @@ export default function App() {
 
       {/* Interactive Cooking Mini-Game */}
       {cookModal && (
+        <Overlay onClose={() => setCookModal(null)}>
         <CookingMiniGame
           station={cookModal.station}
           unlockedRecipes={getMenuRecipes(save)}
@@ -3049,9 +3053,11 @@ export default function App() {
           }}
           onClose={() => setCookModal(null)}
         />
+        </Overlay>
       )}
 
       {/* Management & Lifestyle Drawers */}
+      <Overlay onClose={() => setDrawerTab('none')} active={drawerTab !== 'none'}>
       <ManagementDrawers
         onOpenHowToPlay={() => {
           sound.playClick();
@@ -3119,9 +3125,11 @@ export default function App() {
           commitSave((p) => ({ ...p, timeOfDay: (p.timeOfDay + 0.25) % 1 }))
         }
       />
+      </Overlay>
 
       {/* End-of-Day Report (non-blocking) */}
       {showGrandOpening && nextCuisine && (
+        <Overlay onClose={() => setShowGrandOpening(false)}>
         <GrandOpeningModal
           next={nextCuisine}
           current={CUISINES[save.activeCuisine]}
@@ -3129,6 +3137,7 @@ export default function App() {
           onOpen={handleOpenNextRestaurant}
           onClose={() => setShowGrandOpening(false)}
         />
+        </Overlay>
       )}
 
       {tutorialOn && guideDef && drawerTab === 'none' && !cookModal && !showAlbum && !showHowTo && (
@@ -3152,11 +3161,18 @@ export default function App() {
         <GuideEdgePointer x={hud.guidePointer.x} y={hud.guidePointer.y} angle={hud.guidePointer.angle} />
       )}
       {lockedSheet && (
-        <FeatureLockedSheet feature={lockedSheet} restaurantLevel={save.restaurantLevel} xp={save.xp} onClose={() => setLockedSheet(null)} />
+        <Overlay onClose={() => setLockedSheet(null)}>
+          <FeatureLockedSheet feature={lockedSheet} restaurantLevel={save.restaurantLevel} xp={save.xp} onClose={() => setLockedSheet(null)} />
+        </Overlay>
       )}
-      {showHowTo && <HowToPlay isTouch={isTouch} joystickSide={save.joystickSide ?? 'left'} onClose={() => setShowHowTo(false)} onReplayTutorial={replayTutorial} />}
+      {showHowTo && (
+        <Overlay onClose={() => setShowHowTo(false)}>
+          <HowToPlay isTouch={isTouch} joystickSide={save.joystickSide ?? 'left'} onClose={() => setShowHowTo(false)} onReplayTutorial={replayTutorial} />
+        </Overlay>
+      )}
 
       {showAlbum && (
+        <Overlay onClose={() => setShowAlbum(false)}>
         <RecipeAlbum
           album={save.album}
           activeCuisine={save.activeCuisine}
@@ -3165,16 +3181,20 @@ export default function App() {
           onClaimPage={handleClaimAlbumPage}
           onClose={closeAlbum}
         />
+        </Overlay>
       )}
 
       {newCards.length > 0 && screen === 'playing' && <NewCardsToast card={newCards[0]} compact={compact} />}
 
       {dayReport && screen === 'playing' && (
-        <DayReportCard report={dayReport} onClose={closeDayReport} compact={compact} />
+        <Overlay onClose={closeDayReport}>
+          <DayReportCard report={dayReport} onClose={closeDayReport} compact={compact} />
+        </Overlay>
       )}
 
       {/* Offline Franchise Earnings */}
       {offlineReward && screen === 'playing' && (
+        <Overlay onClose={() => {}}>
         <WelcomeBackModal
           minutesAway={offlineReward.minutesAway}
           cappedMinutes={offlineReward.cappedMinutes}
@@ -3182,20 +3202,24 @@ export default function App() {
           franchiseCount={save.ownedFranchises.length}
           onClaim={handleClaimOfflineReward}
         />
+        </Overlay>
       )}
 
       {/* Daily Login Bonus Modal */}
       {showDailyModal && screen === 'playing' && !offlineReward && !tutorialOn && (
+        <Overlay onClose={() => setShowDailyModal(false)}>
         <DailyBonusModal
           status={dailyStatus}
           totalDaysClaimed={save.dailyLogin.totalDaysClaimed}
           onClaim={handleClaimDailyBonus}
           onClose={() => setShowDailyModal(false)}
         />
+        </Overlay>
       )}
 
       {/* Pause Modal */}
       {lockedPopup && (
+        <Overlay onClose={() => setLockedPopup(null)}>
         <LockedEquipmentPopup
           station={lockedPopup}
           save={save}
@@ -3210,10 +3234,12 @@ export default function App() {
             setLockedPopup(null);
           }}
         />
+        </Overlay>
       )}
 
       {screen === 'paused' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
+        <Overlay onClose={() => setScreen('playing')}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4" role="dialog" aria-modal="true" aria-label="Game paused">
           <div className="w-full max-w-sm rounded-2xl bg-slate-950 border border-slate-700 p-6 shadow-2xl text-center space-y-4">
             <h2 className="font-display text-2xl font-extrabold text-white">Game Paused</h2>
             <p className="text-xs text-slate-400 font-mono-num">
@@ -3295,6 +3321,7 @@ export default function App() {
             </div>
           </div>
         </div>
+        </Overlay>
       )}
     </div>
   );
@@ -3333,9 +3360,9 @@ function CookTimerBadge({ bubble: b, compact }: { bubble: ProjectedBubble; compa
         )}
       </span>
       {b.cookReady ? (
-        <span className="mt-0.5 rounded-full bg-amber-400 px-1.5 text-[9px] leading-[14px] font-extrabold text-slate-950 whitespace-nowrap shadow">Take!</span>
+        <span className="mt-0.5 rounded-full bg-amber-400 px-1.5 text-[10px] leading-[14px] font-extrabold text-slate-950 whitespace-nowrap shadow">Take!</span>
       ) : perfect ? (
-        <span className="mt-0.5 rounded-full bg-white px-1.5 text-[9px] leading-[14px] font-extrabold text-slate-950 whitespace-nowrap shadow">TAP!</span>
+        <span className="mt-0.5 rounded-full bg-white px-1.5 text-[10px] leading-[14px] font-extrabold text-slate-950 whitespace-nowrap shadow">TAP!</span>
       ) : (
         <span className="mt-px scale-75 origin-top">
           <QualityStars stars={b.cookStars ?? 1} />
@@ -3406,7 +3433,7 @@ function NextActionPill({ action, onGo, compact }: { action: NextAction; onGo: (
         )}
       </span>
       <span className="min-w-0 text-left">
-        <span className="block text-[9px] font-extrabold text-amber-300 leading-none">{passive ? 'Cooking' : 'Next'}</span>
+        <span className="block text-[10px] font-extrabold text-amber-300 leading-none">{passive ? 'Cooking' : 'Next'}</span>
         <span className="block font-display font-extrabold text-white text-[13px] leading-tight truncate">{action.label}</span>
         {action.detail && <span className="block text-[10px] font-semibold text-slate-400 leading-tight truncate">{action.detail}</span>}
       </span>

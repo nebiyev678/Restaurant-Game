@@ -1881,7 +1881,7 @@ const RestaurantChainCard: React.FC<{ save: SaveState; onOpenGrandOpening: () =>
                 }`}
               >
                 <span aria-hidden>{c.flag}</span>
-                <span className="text-[8px] font-bold text-slate-300 leading-none">Lv{c.requiredLevel}</span>
+                <span className="text-[9px] font-bold text-slate-300 leading-none">Lv{c.requiredLevel}</span>
               </div>
               {i < CUISINE_ORDER.length - 1 && <div className={`flex-1 h-0.5 ${done ? 'bg-emerald-500/60' : 'bg-slate-700'}`} />}
             </React.Fragment>
