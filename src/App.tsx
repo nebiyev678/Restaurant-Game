@@ -68,6 +68,7 @@ import { LockedEquipmentPopup } from './components/LockedEquipmentPopup';
 import { ManagementDrawers } from './components/ManagementDrawers';
 import { TitleScreen } from './components/TitleScreen';
 import { LoadingScreen } from './components/LoadingScreen';
+import { ConfirmResetDialog } from './components/ConfirmResetDialog';
 import { Overlay, closeTopOverlay } from './ui/OverlayStack';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WelcomeBackModal } from './components/WelcomeBackModal';
@@ -339,6 +340,8 @@ export default function App() {
   const [lockedPopup, setLockedPopup] = useState<StationType | null>(null);
   // Tapping the money pill opens the details panel (level, cleanliness, streak, special)
   const [showStatus, setShowStatus] = useState(false);
+  // Asks before a career is deleted: from the title screen ("New Career") or Settings ("Reset Career")
+  const [confirmReset, setConfirmReset] = useState<'title' | 'settings' | null>(null);
   const lastCookStartRef = useRef(0);
   const [cookModal, setCookModal] = useState<{
     station: StationType;
@@ -1937,9 +1940,10 @@ export default function App() {
           }}
           onResetAndStart={() => {
             sound.unlock();
-            sound.startMusic();
-            handleResetCareer();
+            sound.playClick();
+            setConfirmReset('title');
           }}
+          keysEnabled={confirmReset === null}
         />
       )}
 
@@ -3117,7 +3121,10 @@ export default function App() {
           if (next) haptic(HAPTIC.action);
           commitSave((p) => ({ ...p, hapticsEnabled: next }));
         }}
-        onResetSave={handleResetCareer}
+        onResetSave={() => {
+          sound.playClick();
+          setConfirmReset('settings');
+        }}
         onTesterJumpToCuisine={handleTesterJumpToCuisine}
         onTesterAddMoney={handleTesterAddMoney}
         onTesterLevelUp={handleTesterLevelUp}
@@ -3234,6 +3241,25 @@ export default function App() {
             setLockedPopup(null);
           }}
         />
+        </Overlay>
+      )}
+
+      {confirmReset && (
+        <Overlay onClose={() => setConfirmReset(null)}>
+          <ConfirmResetDialog
+            level={save.restaurantLevel}
+            money={save.restaurantCash + save.personalWallet}
+            dishes={save.unlockedRecipes.length}
+            daysPlayed={save.dayNumber}
+            onCancel={() => setConfirmReset(null)}
+            onConfirm={() => {
+              const from = confirmReset;
+              setConfirmReset(null);
+              setDrawerTab('none');
+              if (from === 'title') sound.startMusic();
+              handleResetCareer();
+            }}
+          />
         </Overlay>
       )}
 
