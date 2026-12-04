@@ -156,6 +156,19 @@ export const GUIDE_STEPS: GuideStep[] = [
     buttonLabel: 'Next',
   },
   {
+    id: 'graphics',
+    icon: '⚙️',
+    title: 'Smooth game or sharper picture?',
+    body: {
+      touch: 'Tap ⚙️ in the bottom menu → Graphics Quality to choose the look. Auto (recommended) picks the best setting for your phone and lowers it if the game slows down. Low or Medium run smoother; High looks sharpest but uses more power. Phone getting warm or battery low? Turn on Battery Saver, right below it.',
+      desktop: 'Click ⚙️ Settings in the bottom menu → Graphics Quality to choose the look. Auto (recommended) picks the best setting for your device and lowers it if the game slows down. Low or Medium run smoother; High looks sharpest but uses more power. On a laptop running on battery, turn on Battery Saver, right below it.',
+    },
+    advance: 'button',
+    target: null,
+    maxCustomers: 1,
+    buttonLabel: 'Got it',
+  },
+  {
     id: 'done',
     icon: '🎉',
     title: 'You’re ready!',

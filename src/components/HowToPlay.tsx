@@ -120,6 +120,16 @@ const topics = (isTouch: boolean, side: 'left' | 'right'): Topic[] => [
     ],
   },
   {
+    icon: '⚙️',
+    title: 'Graphics & battery',
+    points: [
+      '⚙️ in the bottom menu → Graphics Quality: Auto (recommended), Low, Medium or High.',
+      'Auto picks the best setting for your device and steps down if the game starts to stutter.',
+      'Low and Medium run smoother and use less power. High looks sharpest but works the phone harder.',
+      'Phone getting warm or battery low? Turn on Battery Saver: 30 FPS and lighter effects.',
+    ],
+  },
+  {
     icon: '🎁',
     title: 'Rewards',
     points: [
