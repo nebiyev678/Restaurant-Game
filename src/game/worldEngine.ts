@@ -6015,6 +6015,13 @@ export class RestaurantWorldEngine {
             ...this.staffAgents.filter((a) => a !== agent && a.cookingRecipe).map((a) => a.cookingRecipe!),
             ...(this.heldRecipe ? [this.heldRecipe] : []),
           ];
+          // One cook per machine: two cooks on the same work spot kept shoving each other (jitter).
+          // A second cook takes a dish from a free machine instead, or waits for one.
+          const busyStations = new Set(
+            this.staffAgents
+              .filter((a) => a !== agent && a.role === 'chef' && a.cookingRecipe)
+              .map((a) => RECIPES[a.cookingRecipe!].station)
+          );
           let dishToCook: RecipeId | undefined;
           let waitingOrder: CustomerOrder | undefined;
           for (const o of this.orders) {
@@ -6025,6 +6032,7 @@ export class RestaurantWorldEngine {
                 covered.splice(ci, 1);
                 continue;
               }
+              if (busyStations.has(RECIPES[r].station)) continue;
               dishToCook = r;
               waitingOrder = o;
               break;
@@ -6063,6 +6071,16 @@ export class RestaurantWorldEngine {
                 qualityBonus: 1.0,
               });
               this.callbacks.onStaffTaskDone(agent.id);
+            }
+            // Step back from the machine so the next cook can use its work spot (each cook gets
+            // its own standby place along the aisle, so idle cooks don't stand on each other either)
+            const doneStation = agent.cookingRecipe ? this.stations.find((s) => s.type === RECIPES[agent.cookingRecipe!].station) : undefined;
+            if (doneStation) {
+              const spot = this.workSpot(doneStation);
+              const chefs = this.staffAgents.filter((a) => a.role === 'chef');
+              const lane = (chefs.indexOf(agent) % 3) - 1; // -1, 0, 1
+              if (doneStation.type === 'bar') this.setStaffDestination(agent, spot.x + lane * 0.6, spot.z + 0.75);
+              else this.setStaffDestination(agent, spot.x + 0.75, spot.z + lane * 0.6);
             }
             agent.cookingRecipe = null;
             agent.targetOrderId = null;
