@@ -257,6 +257,10 @@ interface SimStaff {
   carryingQuality: number;
   carryingMesh: THREE.Group | null;
   walkPhase: number;
+  /** Seconds spent walking to the current destination. */
+  walkTime: number;
+  /** Seconds in a row with (almost) no movement while trying to walk. */
+  noProgressTime: number;
 }
 
 interface SimParticle {
@@ -3171,6 +3175,8 @@ export class RestaurantWorldEngine {
           carryingQuality: 1.0,
           carryingMesh: null,
           walkPhase: 0,
+          walkTime: 0,
+          noProgressTime: 0,
         });
       }
     });
@@ -5865,6 +5871,8 @@ export class RestaurantWorldEngine {
   }
 
   private setStaffDestination(agent: SimStaff, tx: number, tz: number) {
+    agent.walkTime = 0;
+    agent.noProgressTime = 0;
     agent.targetPos.set(tx, this.getGroundHeight(tx, tz), tz);
     agent.waypoints = this.navGrid.findPath(
       agent.mesh.root.position.x,
@@ -5876,24 +5884,53 @@ export class RestaurantWorldEngine {
     agent.stuckTimer = 0;
   }
 
+  /**
+   * Where a waiter waits between jobs: near the kitchen pass, on a free spot it can actually reach
+   * (two of the old fixed spots were inside the pass counter), one spot per waiter.
+   */
+  private waiterWaitSpot(agent: SimStaff): { x: number; z: number } {
+    const waiters = this.staffAgents.filter((a) => a.role === 'waiter');
+    const n = Math.max(0, waiters.indexOf(agent));
+    const px = this.passPos.x + 1.6;
+    const cands: { x: number; z: number }[] = [];
+    for (const dx of [0, 0.7, 1.4]) for (const dz of [0, -1.2, 1.2, -2.4, 2.4]) cands.push({ x: px + dx, z: this.passPos.z + dz });
+    const ok = cands.filter(
+      (c) =>
+        !isPointBlocked(c.x, c.z, 0.3, this.restaurantColliders) &&
+        (!this.reachFlood || this.navGrid.canReach(this.reachFlood, c.x, c.z))
+    );
+    const list = ok.length ? ok : cands;
+    return list[n % list.length];
+  }
+
   private pickTableServiceSpot(agent: SimStaff, tbl: SimTable): { x: number; z: number } {
     const pos = agent.mesh.root.position;
     // Beside the middle of the table, on the open side nearest the waiter
+    // Beside the middle first, then a bit toward either end, so two waiters at one table each get a spot
     const cands = tbl.alongZ
-      ? [
-          { x: tbl.x + 1.02, z: tbl.z },
-          { x: tbl.x - 1.02, z: tbl.z },
-        ]
-      : [
-          { x: tbl.x, z: tbl.z + 1.02 },
-          { x: tbl.x, z: tbl.z - 1.02 },
-        ];
+      ? [0, 0.45, -0.45].flatMap((o) => [
+          { x: tbl.x + 1.02, z: tbl.z + o },
+          { x: tbl.x - 1.02, z: tbl.z + o },
+        ])
+      : [0, 0.45, -0.45].flatMap((o) => [
+          { x: tbl.x + o, z: tbl.z + 1.02 },
+          { x: tbl.x + o, z: tbl.z - 1.02 },
+        ]);
     const open = cands.filter(
       (c) =>
         !isPointBlocked(c.x, c.z, 0.26, this.restaurantColliders) &&
         (!this.reachFlood || this.navGrid.canReach(this.reachFlood, c.x, c.z))
     );
-    const list = open.length ? open : cands;
+    // Skip spots another staff member is already heading to or standing on
+    const taken = (c: { x: number; z: number }) =>
+      this.staffAgents.some(
+        (a) =>
+          a !== agent &&
+          (Math.hypot(a.targetPos.x - c.x, a.targetPos.z - c.z) < 0.55 ||
+            Math.hypot(a.mesh.root.position.x - c.x, a.mesh.root.position.z - c.z) < 0.45)
+      );
+    const free = open.filter((c) => !taken(c));
+    const list = free.length ? free : open.length ? open : cands;
     return list.reduce((m, c) => (Math.hypot(c.x - pos.x, c.z - pos.z) < Math.hypot(m.x - pos.x, m.z - pos.z) ? c : m), list[0]);
   }
 
@@ -5928,9 +5965,24 @@ export class RestaurantWorldEngine {
 
       const spdMult = (1 + (agent.level - 1) * 0.14) * managerBoost;
       const maxSpeed = 3.8 * spdMult;
-      const distToTarget = Math.hypot(agent.targetPos.x - pos.x, agent.targetPos.z - pos.z);
+      let distToTarget = Math.hypot(agent.targetPos.x - pos.x, agent.targetPos.z - pos.z);
 
+      // Never wait forever for an exact spot: blocked close to it (another waiter on it, a guest's
+      // chair) or walking far too long counts as arrived, so the task (wiping, serving) still
+      // happens and the table isn't held hostage by a waiter that can't reach it.
       if (distToTarget > 0.26) {
+        agent.walkTime += dt;
+        const blockedNear = agent.noProgressTime > 1.2 && distToTarget < 1.5;
+        if (blockedNear || agent.walkTime > 8) {
+          agent.targetPos.set(pos.x, agent.targetPos.y, pos.z);
+          agent.waypoints = [];
+          agent.noProgressTime = 0;
+          distToTarget = 0;
+        }
+      }
+
+      const walking = distToTarget > 0.26;
+      if (walking) {
         const res = this.stepNpcAlongPath(
           pos,
           agent.vel,
@@ -5942,6 +5994,7 @@ export class RestaurantWorldEngine {
           staffBaseIdx + idx
         );
         agent.waypointIdx = res.nextWaypointIdx;
+        agent.noProgressTime = res.actualSpeed < 0.25 ? agent.noProgressTime + dt : Math.max(0, agent.noProgressTime - dt * 2);
 
         if (res.blockedProgress) {
           agent.stuckTimer += dt;
@@ -5981,9 +6034,13 @@ export class RestaurantWorldEngine {
           seedOffset: agent.seedOffset,
           baseGroundY: this.getGroundHeight(pos.x, pos.z),
         });
-        continue;
+        // Busy staff finish the trip first. Idle staff (just strolling back to their waiting spot)
+        // keep looking for work on the way: before, a waiter whose waiting spot it couldn't reach
+        // never took another task, so dishes waited and dirty tables stayed dirty.
+        if (agent.state !== 'idle') continue;
       }
 
+      if (!walking) {
       // Arrived at target: damp residual velocity cleanly
       agent.vel.x = THREE.MathUtils.damp(agent.vel.x, 0, 18, dt);
       agent.vel.z = THREE.MathUtils.damp(agent.vel.z, 0, 18, dt);
@@ -6004,6 +6061,7 @@ export class RestaurantWorldEngine {
         cookStyle: agent.cookingRecipe ? COOK_STYLE_BY_STATION[RECIPES[agent.cookingRecipe].station] : undefined,
         expression: agent.poseMode === 'cooking' ? 'focused' : agent.poseMode === 'cleaning' ? 'neutral' : 'happy',
       });
+      }
 
       if (agent.role === 'chef') {
         if (agent.state === 'idle') {
@@ -6171,7 +6229,8 @@ export class RestaurantWorldEngine {
           agent.targetOrderId = null;
           agent.facingYaw = Math.PI / 2;
           agent.state = 'idle';
-          this.setStaffDestination(agent, -6.5, -1.6 + (idx % 3) * 1.4);
+          const wait = this.waiterWaitSpot(agent);
+          this.setStaffDestination(agent, wait.x, wait.z);
         }
       } else if (agent.role === 'cleaner') {
         if (agent.state === 'idle') {
