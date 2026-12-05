@@ -93,7 +93,7 @@ Play Store players never see it. Want it in a build for your own testing? Build 
 `VITE_TESTER_TOOLS=true npm run android:sync` (on Windows PowerShell: `$env:VITE_TESTER_TOOLS="true"; npm run android:sync`).
 The sideload test APK from GitHub Actions always has it.
 
-Store screenshots (portrait, 1080 x 1920) are in `store-assets/screenshots/`.
+Store screenshots (portrait, 1080 x 1920) are in `store-assets/screenshots/`, and ready-to-paste listing texts are in `store-assets/store-listing.md`.
 
 **Bump the version before each upload.** In `android/app/build.gradle`:
 
