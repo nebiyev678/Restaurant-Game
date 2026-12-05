@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { createShopBuilding } from './shopBuildings';
+import { createPlaceThumbnail, hasPlaceThumbnail } from './placeThumbnails';
 import {
   CAFE_THEMES,
   CITY_ZONES,
@@ -263,6 +264,7 @@ export function buildPreviewModel(kind: PreviewKind, id: string): THREE.Object3D
       if (id === 'home') return createHouseStructure(HOUSE_CATALOG[0], []);
       if (id === 'restaurant') return createEntranceArchwayMesh('#dc2626', '#7c2d12');
       if (id === 'clothing' || id === 'dealership' || id === 'supermarket' || id === 'bank') return createShopBuilding(id).group;
+      if (hasPlaceThumbnail(id)) return createPlaceThumbnail(id);
       return buildShop(zone?.name ?? 'Shop', zone?.color ?? '#64748b');
     }
   }
@@ -279,8 +281,13 @@ export function previewShot(kind: PreviewKind, id: string): ShotOptions {
       if (slot === 'hat') return { yaw: 0.45, pitch: 0.18, focus: 'head', padding: 0.95 };
       return { yaw: 0.45, pitch: 0.12, padding: 0.86 };
     }
-    case 'house':
     case 'zone':
+      // Town places are wide, low dioramas (the park is flat, the square has a tall tower): zoom in more
+      if (id === 'park') return { yaw: 0.5, pitch: 0.72, padding: 0.74 };
+      if (id === 'townsquare') return { yaw: 0.55, pitch: 0.5, padding: 0.7 };
+      if (id === 'foodstreet') return { yaw: 0.45, pitch: 0.5, padding: 0.84 };
+      return { yaw: 0.6, pitch: 0.55, padding: 0.86 };
+    case 'house':
       return { yaw: 0.6, pitch: 0.55, padding: 0.86 };
     case 'recipe':
     case 'line': {
