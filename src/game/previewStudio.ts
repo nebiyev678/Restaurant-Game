@@ -10,6 +10,7 @@
  */
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { disposeObject } from './dispose';
 
 export interface ShotOptions {
   /** Horizontal camera angle in radians (0 = looking at the model's front, +z). */
@@ -217,6 +218,8 @@ class PreviewStudio {
           r.render(this.scene, this.camera);
           this.scene.remove(obj);
           url = job.opts.backdrop ? this.withBackdrop(r.domElement, job.size, job.opts.backdrop) : r.domElement.toDataURL('image/webp', 0.9);
+          // Only the picture is kept (cached by key): free the throwaway model's geometry
+          disposeObject(obj);
         }
       } catch {
         url = '';

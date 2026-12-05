@@ -189,6 +189,31 @@ const _floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.1);
 const _proj = new THREE.Vector3();
 const _rayMouse = new THREE.Vector2();
 const _steer2D = new THREE.Vector2();
+// Machine ring colours, parsed once instead of from a hex string every frame
+const RING_READY = new THREE.Color('#facc15');
+const RING_ORDER = new THREE.Color('#22c55e');
+const RING_SPECIALTY = new THREE.Color('#ec4899');
+const RING_IDLE = new THREE.Color('#f97316');
+
+/** A dish cooking (or finished and waiting) on a machine. */
+interface CookJob {
+  type: StationType;
+  slot: number;
+  recipeId: RecipeId;
+  quality: number;
+  remaining: number;
+  total: number;
+  steam: number;
+  done?: boolean;
+  mesh?: THREE.Group;
+  /** Step-by-step look while cooking. */
+  visual?: CookVisual;
+  /** Optional "Perfect!" tap window (progress 0..1) and whether the chef hit it. */
+  perfectFrom: number;
+  perfectTo: number;
+  perfectHit?: boolean;
+  sparkle?: number;
+}
 
 interface SimCustomer {
   id: string;
@@ -522,27 +547,7 @@ export class RestaurantWorldEngine {
   private streakTimer = 0;
   /** Dishes cooking on machines (one per machine). */
   /** Dishes cooking on machines, keyed `${station}:${slot}` (slot 1 exists with the Professional Kitchen). */
-  private cookJobs = new Map<
-    string,
-    {
-      type: StationType;
-      slot: number;
-      recipeId: RecipeId;
-      quality: number;
-      remaining: number;
-      total: number;
-      steam: number;
-      done?: boolean;
-      mesh?: THREE.Group;
-      /** Step-by-step look while cooking. */
-      visual?: CookVisual;
-      /** Optional "Perfect!" tap window (progress 0..1) and whether the chef hit it. */
-      perfectFrom: number;
-      perfectTo: number;
-      perfectHit?: boolean;
-      sparkle?: number;
-    }
-  >();
+  private cookJobs = new Map<string, CookJob>();
   /** Dishes on machines are drawn a little larger so each cooking step reads clearly. */
   private static readonly STATION_DISH_SCALE = 1.2;
   /** Most quality a dish can reach (3 stars). */
@@ -765,14 +770,18 @@ export class RestaurantWorldEngine {
   }
 
   private jobsAt(type: StationType) {
-    return [...this.cookJobs.values()].filter((j) => j.type === type);
+    const out: CookJob[] = [];
+    for (const j of this.cookJobs.values()) if (j.type === type) out.push(j);
+    return out;
   }
 
-  /** The oldest finished dish waiting on this machine, if any. */
+  /** The oldest finished dish waiting on this machine, if any (lowest slot; slots are unique per machine). */
   private readyJobAt(type: StationType) {
-    return this.jobsAt(type)
-      .filter((j) => j.done)
-      .sort((a, b) => a.slot - b.slot)[0];
+    let best: CookJob | undefined;
+    for (const j of this.cookJobs.values()) {
+      if (j.type === type && j.done && (!best || j.slot < best.slot)) best = j;
+    }
+    return best;
   }
 
   public startCookJob(recipeId: RecipeId, qualityBonus: number): boolean {
@@ -1005,7 +1014,7 @@ export class RestaurantWorldEngine {
     this.guideRing!.position.set(target.ringX ?? target.x, 0.06, target.ringZ ?? target.z);
     this.guideRing!.scale.setScalar(0.9 + k * 0.25);
     (this.guideRing!.material as THREE.MeshBasicMaterial).opacity = 0.45 + k * 0.45;
-    this.guidePos = new THREE.Vector3(target.x, target.y, target.z);
+    (this.guidePos ??= new THREE.Vector3()).set(target.x, target.y, target.z);
   }
 
   /** Picks the single most useful next step: serve what you hold, take a finished dish, cook what is needed, clean, or unlock. */
@@ -1210,7 +1219,8 @@ export class RestaurantWorldEngine {
     const key = this.readyDishes.map((d) => d.id).join('|');
     if (key === this.passDishKey) return;
     this.passDishKey = key;
-    this.passDishGroup.clear();
+    // clear() only detached the old dishes, so their GPU buffers were never freed
+    while (this.passDishGroup.children.length > 0) disposeObject(this.passDishGroup.children[0]);
     this.readyDishes.slice(0, RestaurantWorldEngine.PASS_SLOTS).forEach((d, i) => {
       const dish = createDishMesh(d.recipeId);
       dish.scale.setScalar(0.85);
@@ -4678,16 +4688,16 @@ export class RestaurantWorldEngine {
       if (this.readyJobAt(st.type)) {
         // Dish waiting to be picked up: bright gold pulse
         const k = 0.5 + 0.5 * Math.sin(this.stationPulseTime * 7);
-        mat.color.set('#facc15');
+        mat.color.copy(RING_READY);
         mat.opacity = 0.6 + k * 0.4;
         st.ring.scale.setScalar(1.05 + k * 0.22);
       } else if (hasOrder) {
         const k = 0.5 + 0.5 * Math.sin(this.stationPulseTime * 5);
-        mat.color.set('#22c55e');
+        mat.color.copy(RING_ORDER);
         mat.opacity = 0.55 + k * 0.4;
         st.ring.scale.setScalar(1 + k * 0.18);
       } else {
-        mat.color.set(st.type === 'specialty' ? '#ec4899' : '#f97316');
+        mat.color.copy(st.type === 'specialty' ? RING_SPECIALTY : RING_IDLE);
         mat.opacity = 0.35;
         st.ring.scale.setScalar(1);
       }
@@ -6410,6 +6420,9 @@ export class RestaurantWorldEngine {
         const p = this.projectToScreen(st.mx, 2.15, st.mz);
         if (!p.visible) continue;
         const recipeIds = unlocked.filter((id) => RECIPES[id].station === st.type);
+        const readyJob = this.readyJobAt(st.type);
+        const stJobs = this.jobsAt(st.type);
+        const stNeeded = needed.filter((r) => RECIPES[r].station === st.type);
         bubbles.push({
           id: `station_${st.type}`,
           screenX: p.x,
@@ -6417,15 +6430,15 @@ export class RestaurantWorldEngine {
           visible: true,
           kind: 'station',
           anchor: { x: st.mx, y: 2.15, z: st.mz },
-          cookingRecipeId: (this.readyJobAt(st.type) ?? this.jobsAt(st.type)[0])?.recipeId,
+          cookingRecipeId: (readyJob ?? stJobs[0])?.recipeId,
           cookProgress: (() => {
-            if (this.readyJobAt(st.type)) return 1;
-            const j = this.jobsAt(st.type)[0];
+            if (readyJob) return 1;
+            const j = stJobs[0];
             return j ? THREE.MathUtils.clamp(1 - j.remaining / j.total, 0, 1) : undefined;
           })(),
-          cookReady: !!this.readyJobAt(st.type),
+          cookReady: !!readyJob,
           ...(() => {
-            const j = this.readyJobAt(st.type) ?? this.jobsAt(st.type).find((x) => !x.done);
+            const j = readyJob ?? stJobs.find((x) => !x.done);
             if (!j) return {};
             const p = j.done ? 1 : THREE.MathUtils.clamp(1 - j.remaining / j.total, 0, 1);
             const steps = j.visual?.steps;
@@ -6442,8 +6455,8 @@ export class RestaurantWorldEngine {
           label: STATION_INFO[st.type].short,
           stationType: st.type,
           recipeIds,
-          pendingCount: needed.filter((r) => RECIPES[r].station === st.type).length,
-          pendingRecipeIds: Array.from(new Set(needed.filter((r) => RECIPES[r].station === st.type))),
+          pendingCount: stNeeded.length,
+          pendingRecipeIds: Array.from(new Set(stNeeded)),
           near: st.type === nearType,
         });
       }

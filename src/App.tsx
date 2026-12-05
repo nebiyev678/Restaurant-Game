@@ -317,9 +317,11 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
 }
 
 export default function App() {
-  const initialLoad = useRef(loadSavedState());
-  const [save, setSave] = useState<SaveState>(initialLoad.current.state);
-  const [hasSavedCareer, setHasSavedCareer] = useState<boolean>(initialLoad.current.hasExisting);
+  // Lazy initializer: useRef(loadSavedState()) re-read and re-parsed the whole save from
+  // localStorage on every render (the HUD re-renders App many times a second).
+  const [initialLoad] = useState(loadSavedState);
+  const [save, setSave] = useState<SaveState>(initialLoad.state);
+  const [hasSavedCareer, setHasSavedCareer] = useState<boolean>(initialLoad.hasExisting);
   const saveRef = useRef<SaveState>(save);
 
   const [screen, setScreen] = useState<GameScreen>('title');
@@ -368,7 +370,7 @@ export default function App() {
   const [toast, setToast] = useState<{ title: string; subtitle: string } | null>(null);
   const [dayReport, setDayReport] = useState<DayReport | null>(null);
   const [offlineReward, setOfflineReward] = useState(() =>
-    computeOfflineEarnings(initialLoad.current.state)
+    computeOfflineEarnings(initialLoad.state)
   );
   const hiddenAtRef = useRef<number | null>(null);
 
