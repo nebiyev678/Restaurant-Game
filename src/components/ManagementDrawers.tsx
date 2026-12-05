@@ -24,6 +24,7 @@ import {
   ArrowRightLeft,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { IS_NATIVE_APP, TESTER_TOOLS_ENABLED } from '../platform';
 import { CarShowroom } from './CarShowroom';
 import { equipmentStage, STAGE_NAMES } from '../game/equipmentLooks';
 import { LiveModelViewer, PreviewThumb } from './ItemPreview';
@@ -1710,6 +1711,8 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                 </div>
               </div>
 
+              {/* Website only: inside the Android app this install / packaging guide makes no sense */}
+              {!IS_NATIVE_APP && (
               <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="font-semibold text-sm text-white">Android App &amp; APK Packaging</p>
@@ -1719,6 +1722,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                 </div>
                 <PWAInstallButton variant="settings" />
               </div>
+              )}
               <TesterTools
                 save={save}
                 onJump={onTesterJumpToCuisine}
@@ -1744,6 +1748,8 @@ const TesterTools: React.FC<{
   onLevelUp: () => void;
 }> = ({ save, onJump, onAddMoney, onLevelUp }) => {
   const [enabled, setEnabled] = useState(() => {
+    // Normal builds (Play Store, website) never show it, even if it was switched on in a test build
+    if (!TESTER_TOOLS_ENABLED) return false;
     try {
       return localStorage.getItem(TESTER_KEY) === '1';
     } catch {
@@ -1762,7 +1768,7 @@ const TesterTools: React.FC<{
     }
   };
   const tapCredits = () => {
-    if (enabled) return;
+    if (enabled || !TESTER_TOOLS_ENABLED) return;
     setTaps((t) => t + 1);
   };
   useEffect(() => {
@@ -1833,7 +1839,7 @@ const TesterTools: React.FC<{
       )}
       <p onClick={tapCredits} className="text-[10px] text-slate-500 text-center pt-1 select-none">
         3D food models: Food Kit by Kenney (kenney.nl), CC0. Thank you!
-        {!enabled && taps >= 3 && <span className="block text-fuchsia-400/80">{7 - taps} more taps…</span>}
+        {TESTER_TOOLS_ENABLED && !enabled && taps >= 3 && <span className="block text-fuchsia-400/80">{7 - taps} more taps…</span>}
       </p>
     </>
   );

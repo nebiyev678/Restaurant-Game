@@ -1,0 +1,127 @@
+# Builds the Google Play release bundle (.aab), signed with YOUR private upload key.
+#
+# Run it from the Actions tab: "Build Play Store AAB" -> Run workflow, type the version,
+# then download the .aab from the run's "Artifacts" section and upload it in Play Console.
+#
+# One-time setup: add these repository secrets (Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_BASE64    the upload keystore (.jks), base64-encoded on one line
+#   ANDROID_KEYSTORE_PASSWORD  keystore password
+#   ANDROID_KEY_ALIAS          key alias (for example: upload)
+#   ANDROID_KEY_PASSWORD       key password
+# The key never goes into the repo. Unlike the test APK, this build has no tester panel.
+name: Build Play Store AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Version code (a whole number, at least 1 higher than the last upload to Play)'
+        required: true
+      version_name:
+        description: 'Version name players see (for example 1.1)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  aab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check inputs and signing secrets
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || { echo "::error::version_code must be a whole number like 2"; exit 1; }
+          [[ "$VERSION_NAME" =~ ^[0-9A-Za-z._-]+$ ]] || { echo "::error::version_name may only use letters, digits, dots, dashes"; exit 1; }
+          for v in KS KS_PW KEY_ALIAS KEY_PW; do
+            [ -n "${!v}" ] || { echo "::error::Missing signing secret ($v). See the comments at the top of this workflow."; exit 1; }
+          done
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install game dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Add Capacitor (Android wrapper)
+        run: bun add @capacitor/core@^8 @capacitor/android@^8 @capacitor/cli@^8 @capacitor/assets
+
+      - name: Build the game (no tester tools)
+        run: bun run build
+
+      - name: Capacitor config as JSON (the CLI can't read .ts with TypeScript 7)
+        run: |
+          bun -e "import c from './capacitor.config.ts'; await Bun.write('capacitor.config.json', JSON.stringify(c, null, 2));"
+          rm capacitor.config.ts
+
+      - name: Create the Android project
+        run: npx cap add android
+
+      - name: Allow vibration
+        run: |
+          sed -i 's#<application#<uses-permission android:name="android.permission.VIBRATE" />\n    <application#' android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.VIBRATE' android/app/src/main/AndroidManifest.xml
+
+      - name: App icon and splash screen
+        run: npx @capacitor/assets generate --android
+
+      - name: Version ${{ inputs.version_name }} (code ${{ inputs.version_code }})
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          sed -i -E "s/versionCode [0-9]+/versionCode ${VERSION_CODE}/; s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" android/app/build.gradle
+          grep -E "versionCode|versionName" android/app/build.gradle
+
+      - name: Copy the game into the Android project
+        run: npx cap sync android
+
+      - name: Build the release bundle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease --no-daemon
+
+      - name: Sign with the upload key
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          mkdir -p out
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          AAB="out/RestaurantEmpire-${VERSION_NAME}-release.aab"
+          cp android/app/build/outputs/bundle/release/app-release.aab "$AAB"
+          jarsigner -keystore "$RUNNER_TEMP/upload.jks" -storepass:env KS_PW -keypass:env KEY_PW \
+            -sigalg SHA256withRSA -digestalg SHA-256 "$AAB" "$KEY_ALIAS"
+          rm -f "$RUNNER_TEMP/upload.jks"
+          jarsigner -verify "$AAB"
+          ls -la out
+
+      - name: Upload the AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: RestaurantEmpire-${{ inputs.version_name }}-code${{ inputs.version_code }}-aab
+          path: out/*.aab
+          retention-days: 14
