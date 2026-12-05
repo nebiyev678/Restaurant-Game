@@ -16,6 +16,13 @@ Everything that can be prepared in the repo is already done:
 
 You do the steps below on your own computer, because they need Android Studio and your private signing key.
 
+> **No Android Studio? Build on GitHub instead.** Add your upload key as 4 repository secrets once
+> (Settings → Secrets and variables → Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+> `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Then for each version: **Actions → Build Play Store AAB →
+> Run workflow**, type the version code and name, and download the signed `.aab` from the run's **Artifacts**.
+> Skip steps 0–3 and go straight to step 4. The first release (version code 1, name 1.0) was built and
+> signed for you already.
+
 ---
 
 ## 0. What you need

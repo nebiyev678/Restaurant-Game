@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Signing keys must never be committed (the repo is public). The shared TEST key is tracked on purpose.
+*.jks
+*.jks.base64.txt
+*.p12
+keystore.properties
+UPLOAD-KEY*.txt
