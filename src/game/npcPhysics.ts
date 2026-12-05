@@ -110,7 +110,8 @@ export function resolveVehicleCapsule(
   const fx = Math.sin(carYaw) * 0.85;
   const fz = Math.cos(carYaw) * 0.85;
   const carR = 0.88;
-  for (const sign of [-1, 1]) {
+  // Two circles, rear (-1) then front (+1); a plain loop avoids allocating [-1, 1] on every call
+  for (let sign = -1; sign <= 1; sign += 2) {
     const cx = carPos.x + fx * sign;
     const cz = carPos.z + fz * sign;
     const dx = pos.x - cx;
@@ -129,6 +130,18 @@ export function resolveVehicleCapsule(
     }
   }
 }
+
+/** A* neighbour steps: [dCol, dRow, cost] (4 straight, then 4 diagonal). */
+const NAV_DIRS: readonly (readonly [number, number, number])[] = [
+  [1, 0, 1],
+  [-1, 0, 1],
+  [0, 1, 1],
+  [0, -1, 1],
+  [1, 1, SQRT2],
+  [1, -1, SQRT2],
+  [-1, 1, SQRT2],
+  [-1, -1, SQRT2],
+];
 
 /**
  * Lightweight 2D occupancy grid & A* pathfinder with line-of-sight smoothing
@@ -276,7 +289,9 @@ export class RestaurantNavGrid {
       const t = i / steps;
       const px = x0 + (x1 - x0) * t;
       const pz = z0 + (z1 - z0) * t;
-      const { c, r } = this.worldToCell(px, pz);
+      // Same as worldToCell, inlined: this runs many times per path and allocated an object per step
+      const c = THREE.MathUtils.clamp(Math.floor((px - this.minX) / this.cellSize), 0, this.cols - 1);
+      const r = THREE.MathUtils.clamp(Math.floor((pz - this.minZ) / this.cellSize), 0, this.rows - 1);
       if (this.blocked[r * this.cols + c] !== 0) return false;
     }
     return true;
@@ -323,16 +338,7 @@ export class RestaurantNavGrid {
     this.fScore[startIdx] = Math.max(dx0, dz0) + (SQRT2 - 1) * Math.min(dx0, dz0);
     this.openList.push(startIdx);
 
-    const dirs = [
-      [1, 0, 1],
-      [-1, 0, 1],
-      [0, 1, 1],
-      [0, -1, 1],
-      [1, 1, SQRT2],
-      [1, -1, SQRT2],
-      [-1, 1, SQRT2],
-      [-1, -1, SQRT2],
-    ];
+    const dirs = NAV_DIRS;
 
     let found = false;
     let iters = 0;

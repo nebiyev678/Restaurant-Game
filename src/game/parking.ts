@@ -91,8 +91,9 @@ export class ParkingTraffic {
   }
 
   /** Cars as 2-circle capsules for collision (player walking / driving). */
-  getCarObstacles(): { pos: THREE.Vector3; yaw: number }[] {
-    return this.cars.map((c) => ({ pos: c.pos, yaw: c.yaw }));
+  /** Read-only view of the cars (no copy: this is called several times per frame by the collision solver). */
+  getCarObstacles(): readonly { readonly pos: THREE.Vector3; readonly yaw: number }[] {
+    return this.cars;
   }
 
   /** Customers on their way in (driving or walking from the lot) — counts toward restaurant capacity. */
@@ -177,7 +178,8 @@ export class ParkingTraffic {
   }
 
   clear() {
-    for (const c of this.cars) this.hooks.scene.remove(c.group);
+    // Free the cars' GPU buffers too (removing them only leaked them, unlike cars that drive off)
+    for (const c of this.cars) disposeObject(c.group);
     for (const w of this.walkers) {
       this.hooks.scene.remove(w.mesh.root);
       this.hooks.releaseDriver?.(w.mesh, w.archetype, w.seed);

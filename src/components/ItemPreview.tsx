@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { PreviewKind, buildPreviewModel, previewKey, previewShot } from '../game/previewModels';
 import { ShotOptions, previewStudio } from '../game/previewStudio';
 import { loadFoodModels } from '../game/foodModels';
+import { disposeObject } from '../game/dispose';
 
 // ---------------------------------------------------------------------------
 // Static thumbnail of any item, rendered from its real in-game 3D model
@@ -147,6 +148,8 @@ export const LiveModelViewer: React.FC<LiveModelViewerProps> = ({
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      // Each model switch builds a fresh object: free its geometry instead of leaking it
+      disposeObject(obj);
       previewStudio.releaseLive();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

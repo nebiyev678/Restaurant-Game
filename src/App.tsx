@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   Award,
@@ -158,6 +158,7 @@ import {
 import { RestaurantWorldEngine } from './game/worldEngine';
 import { HAPTIC, haptic, isTouchDevice, resolveQuality, setHapticsEnabled } from './game/mobile';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import { createHudStore, shallowEqual, useHudSelector, type HudStore } from './ui/hudStore';
 
 const STORAGE_KEY = 'restaurant_empire_save_v1';
 
@@ -181,6 +182,22 @@ function shortMoney(n: number, tight = false): string {
 function patienceColor(pct: number): string {
   return pct > 50 ? '#34d399' : pct > 25 ? '#fbbf24' : '#f43f5e';
 }
+
+const INITIAL_HUD: EngineHudSnapshot = {
+  playerZoneLabel: 'Restaurant',
+  inVehicle: false,
+  heldRecipe: null,
+  heldQuality: 1.0,
+  activeOrders: [],
+  readyDishes: [],
+  dirtyTableCount: 0,
+  nearbyPrompt: null,
+  bubbles: [],
+  playerPos: { x: -4, z: 2 },
+  streak: { count: 0, mult: 1, timeLeft: 0 },
+  guidePointer: null,
+};
+const NO_ORDERS: CustomerOrder[] = [];
 
 const STAFF_FIRST_NAMES = ['Marco', 'Elena', 'Kenji', 'Nora', 'Mateo', 'Clara', 'Sam', 'Zoe'];
 
@@ -317,9 +334,11 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
 }
 
 export default function App() {
-  const initialLoad = useRef(loadSavedState());
-  const [save, setSave] = useState<SaveState>(initialLoad.current.state);
-  const [hasSavedCareer, setHasSavedCareer] = useState<boolean>(initialLoad.current.hasExisting);
+  // Lazy initializer: useRef(loadSavedState()) re-read and re-parsed the whole save from
+  // localStorage on every render (the HUD re-renders App many times a second).
+  const [initialLoad] = useState(loadSavedState);
+  const [save, setSave] = useState<SaveState>(initialLoad.state);
+  const [hasSavedCareer, setHasSavedCareer] = useState<boolean>(initialLoad.hasExisting);
   const saveRef = useRef<SaveState>(save);
 
   const [screen, setScreen] = useState<GameScreen>('title');
@@ -349,26 +368,24 @@ export default function App() {
     suggestedOrder: CustomerOrder | null;
   } | null>(null);
 
-  const [hud, setHud] = useState<EngineHudSnapshot>({
-    playerZoneLabel: 'Restaurant',
-    inVehicle: false,
-    heldRecipe: null,
-    heldQuality: 1.0,
-    activeOrders: [],
-    readyDishes: [],
-    dirtyTableCount: 0,
-    nearbyPrompt: null,
-    bubbles: [],
-    playerPos: { x: -4, z: 2 },
-    streak: { count: 0, mult: 1, timeLeft: 0 },
-    guidePointer: null,
-  });
+  // The engine's HUD snapshot (~18 per second) lives in a store instead of state: App subscribes only to
+  // the few values below, which rarely change, so it no longer re-renders the whole UI on every snapshot.
+  // The fast-changing parts (bubbles, order list, streak bar, tutorial pointer) subscribe on their own.
+  const [hudStore] = useState(() => createHudStore(INITIAL_HUD));
+  const heldRecipe = useHudSelector(hudStore, (s) => s.heldRecipe);
+  const inVehicle = useHudSelector(hudStore, (s) => s.inVehicle);
+  const playerZoneLabel = useHudSelector(hudStore, (s) => s.playerZoneLabel);
+  const nearbyPrompt = useHudSelector(hudStore, (s) => s.nearbyPrompt, shallowEqual);
+  const nextAction = useHudSelector(hudStore, (s) => s.nextAction ?? null, shallowEqual);
+  const hasOrders = useHudSelector(hudStore, (s) => s.activeOrders.length > 0);
+  // The cooking window lists the waiting orders, so only while it is open does App follow the order list
+  const modalOrders = useHudSelector(hudStore, (s) => (cookModal ? s.activeOrders : NO_ORDERS));
 
   const [popups, setPopups] = useState<FloatingPopup[]>([]);
   const [toast, setToast] = useState<{ title: string; subtitle: string } | null>(null);
   const [dayReport, setDayReport] = useState<DayReport | null>(null);
   const [offlineReward, setOfflineReward] = useState(() =>
-    computeOfflineEarnings(initialLoad.current.state)
+    computeOfflineEarnings(initialLoad.state)
   );
   const hiddenAtRef = useRef<number | null>(null);
 
@@ -389,7 +406,8 @@ export default function App() {
   // Stable ref callback per bubble id (an inline ref would detach/reattach every render)
   const bubbleRefCallbacks = useRef(new Map<string, (el: HTMLElement | null) => void>());
   const bubbleStartPos = useRef(new Map<string, { x: number; y: number }>());
-  const bindBubble = (id: string, sx: number, sy: number) => {
+  // Stable (only touches refs) so the memoized bubble layer doesn't re-render because of it
+  const bindBubble = useCallback((id: string, sx: number, sy: number) => {
     bubbleStartPos.current.set(id, { x: sx, y: sy });
     let cb = bubbleRefCallbacks.current.get(id);
     if (!cb) {
@@ -409,7 +427,7 @@ export default function App() {
       bubbleRefCallbacks.current.set(id, cb);
     }
     return cb;
-  };
+  }, []);
 
   // saveRef is the source of truth and is updated synchronously, so code that reads it right after
   // a commit (the engine, follow-up toasts) never sees a stale save. React state just mirrors it.
@@ -479,7 +497,7 @@ export default function App() {
     if (!mount) return;
 
     const engine = new RestaurantWorldEngine(mount, saveRef, {
-      onHudUpdate: (snapshot) => setHud(snapshot),
+      onHudUpdate: (snapshot) => hudStore.set(snapshot),
       onOrderServed: (recipeId, revenue, tip, repDelta, xpGain, _pos, info) => {
         const total = revenue + tip;
         albumDropRef.current(info.items);
@@ -701,7 +719,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [commitSave, pushPopup, showToast]);
+  }, [commitSave, pushPopup, showToast, hudStore]);
 
   // Only roster/level changes matter to the 3D world, not per-task XP ticks
   const staffSyncKey = save.staff.map((m) => `${m.id}:${m.level}`).join('|');
@@ -730,11 +748,16 @@ export default function App() {
     expansionsKey,
   ]);
 
+  // World anchors of the 3D-attached bubbles, refreshed with every HUD snapshot
   useEffect(() => {
-    const m = bubbleAnchors.current;
-    m.clear();
-    for (const b of hud.bubbles) if (b.anchor) m.set(b.id, b.anchor);
-  }, [hud.bubbles]);
+    const sync = () => {
+      const m = bubbleAnchors.current;
+      m.clear();
+      for (const b of hudStore.get().bubbles) if (b.anchor) m.set(b.id, b.anchor);
+    };
+    sync();
+    return hudStore.subscribe(sync);
+  }, [hudStore]);
 
   useEffect(() => {
     const engine = engineRef.current;
@@ -1044,11 +1067,11 @@ export default function App() {
   const guideStep = save.guideStep ?? TUTORIAL_DONE;
   const guideDone = guideStep >= GUIDE_STEPS.length;
   // The held-dish chip already has a put-on-the-pass button, so a 'pass' suggestion would only repeat it
-  const showNextPill = Boolean(hud.nextAction && hud.nextAction.kind !== 'pass' && !hud.nearbyPrompt && guideDone && drawerTab === 'none' && !cookModal);
+  const showNextPill = Boolean(nextAction && nextAction.kind !== 'pass' && !nearbyPrompt && guideDone && drawerTab === 'none' && !cookModal);
   const goNext = () => {
     haptic(HAPTIC.tap);
     sound.playClick();
-    if (hud.nextAction?.kind === 'pass') handlePutDishOnPass();
+    if (nextAction?.kind === 'pass') handlePutDishOnPass();
     else engineRef.current?.goToNextAction();
   };
   const tutorialOn = !guideDone && screen === 'playing';
@@ -1101,23 +1124,35 @@ export default function App() {
       if (!isTouch) advanceGuide(guideStep);
       return;
     }
-    if (adv === 'move') {
-      if (!moveStartRef.current) moveStartRef.current = { ...hud.playerPos };
-      const d = Math.hypot(hud.playerPos.x - moveStartRef.current.x, hud.playerPos.z - moveStartRef.current.z);
-      if (d > 3) {
-        moveStartRef.current = null;
+    if (adv !== 'move' && adv !== 'cook' && adv !== 'hold') return;
+    // Checked on every HUD snapshot (it used to run on every App re-render, which was every snapshot)
+    let advanced = false;
+    const check = () => {
+      if (advanced) return;
+      const hud = hudStore.get();
+      if (adv === 'move') {
+        if (!moveStartRef.current) moveStartRef.current = { ...hud.playerPos };
+        const d = Math.hypot(hud.playerPos.x - moveStartRef.current.x, hud.playerPos.z - moveStartRef.current.z);
+        if (d > 3) {
+          moveStartRef.current = null;
+          advanced = true;
+          advanceGuide(guideStep);
+        }
+        return;
+      }
+      // Already cooking (or holding the dish)? Then the cook step is done
+      if (adv === 'cook' && (hud.heldRecipe || hud.bubbles.some((b) => b.kind === 'station' && b.cookProgress !== undefined))) {
+        advanced = true;
+        advanceGuide(guideStep);
+      } else if (adv === 'hold' && hud.heldRecipe) {
+        advanced = true;
         advanceGuide(guideStep);
       }
-      return;
-    }
-    // Already cooking (or holding the dish)? Then the cook step is done
-    if (adv === 'cook' && (hud.heldRecipe || hud.bubbles.some((b) => b.kind === 'station' && b.cookProgress !== undefined))) {
-      advanceGuide(guideStep);
-    } else if (adv === 'hold' && hud.heldRecipe) {
-      advanceGuide(guideStep);
-    }
-  }, [tutorialOn, guideDef, guideStep, hud.playerPos, hud.heldRecipe, hud.bubbles, advanceGuide, isTouch]);
-  const guideReady = guideDef?.advance === 'order' ? hud.activeOrders.length > 0 : true;
+    };
+    check();
+    return hudStore.subscribe(check);
+  }, [tutorialOn, guideDef, guideStep, advanceGuide, isTouch, hudStore]);
+  const guideReady = guideDef?.advance === 'order' ? hasOrders : true;
 
   // --- Recipe Album: cards drop from orders, chests and 3-star days ---
   const [showAlbum, setShowAlbum] = useState(false);
@@ -1987,262 +2022,16 @@ export default function App() {
             />
           )}
 
-          {/* Projected 3D Order & Clean Bubbles */}
-          {/* Floating machine signs: dish pictures show what each machine makes */}
-          {hud.bubbles
-            .filter((b) => b.kind === 'station' && b.stationType)
-            // Locked machines only show their sign when they can be bought now (the hologram itself is tappable)
-            .filter(
-              (b) =>
-                !b.locked ||
-                (save.restaurantLevel >= (b.unlockLevel ?? 1) && !b.unlockNeedsLine && save.restaurantCash >= (b.unlockCost ?? 0))
-            )
-            .map((b, _i, all) => {
-              const pending = b.pendingCount ?? 0;
-              const cooking = !b.locked && b.cookingRecipeId && (b.cookReady || b.cookProgress !== undefined);
-              // Full signs only where they matter; with 4+ machines the rest shrink to a dish chip
-              const activeSigns = all.filter((x) => !x.locked).length;
-              const expanded = b.locked || pending > 0 || !!b.near || activeSigns <= 3;
-              const prio = cooking ? (b.cookReady ? 5 : 4) : pending > 0 ? 3 : b.near ? 2 : b.locked ? 1 : 0;
-              const stem = (
-                <span
-                  aria-hidden
-                  className="pointer-events-none absolute left-1/2 top-full -translate-x-1/2 w-0.5 rounded-full bg-white/55"
-                  style={{ height: 'var(--stem, 0px)' }}
-                />
-              );
-              if (cooking) {
-                // While a machine is busy its sign shrinks to one small round badge: dish, timer ring, stars
-                return (
-                  <button
-                    key={b.id}
-                    onClick={() => {
-                      haptic(HAPTIC.tap);
-                      engineRef.current?.openCookAtStation(b.stationType!);
-                    }}
-                    aria-label={`${b.label}: ${RECIPES[b.cookingRecipeId!].name} ${
-                      b.cookReady ? 'is ready, step into the circle to take it' : `cooking, ${b.cookSecondsLeft ?? 0} seconds left`
-                    }`}
-                    ref={bindBubble(b.id, b.screenX, b.screenY)}
-                    data-declutter={prio}
-                    style={{ left: 0, top: 0, willChange: 'transform' }}
-                    className="pointer-events-auto absolute cursor-pointer"
-                  >
-                    <CookTimerBadge bubble={b} compact={compact} />
-                    {stem}
-                  </button>
-                );
-              }
-              if (!expanded) {
-                // Idle machine, far from the chef: one round dish chip, the count of dishes it makes
-                const ids = b.recipeIds ?? [];
-                return (
-                  <button
-                    key={b.id}
-                    onClick={() => {
-                      haptic(HAPTIC.tap);
-                      engineRef.current?.openCookAtStation(b.stationType!);
-                    }}
-                    aria-label={`${b.label}: ${ids.map((id) => RECIPES[id].name).join(', ')}`}
-                    ref={bindBubble(b.id, b.screenX, b.screenY)}
-                    data-declutter={prio}
-                    style={{ left: 0, top: 0, willChange: 'transform' }}
-                    className={`pointer-events-auto absolute cursor-pointer rounded-full border border-slate-600/70 bg-slate-950/80 shadow-md p-0.5 ${
-                      compact ? 'w-7 h-7' : 'w-8 h-8'
-                    }`}
-                  >
-                    {ids[0] && <PreviewThumb kind="recipe" id={ids[0]} alt="" className="w-full h-full rounded-full" />}
-                    {ids.length > 1 && (
-                      <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-slate-800 border border-slate-500 text-[8px] leading-[13px] font-extrabold text-slate-100 text-center">
-                        {ids.length}
-                      </span>
-                    )}
-                    {stem}
-                  </button>
-                );
-              }
-              const shownIds = pending > 0 && b.pendingRecipeIds?.length ? b.pendingRecipeIds : (b.recipeIds ?? []);
-              return (
-                <button
-                  key={b.id}
-                  onClick={() => {
-                    haptic(HAPTIC.tap);
-                    if (b.locked) {
-                      // Locked machine: price, level, benefits and an unlock button
-                      sound.playClick();
-                      setLockedPopup(b.stationType!);
-                    } else {
-                      engineRef.current?.openCookAtStation(b.stationType!);
-                    }
-                  }}
-                  aria-label={
-                    b.locked
-                      ? `Locked machine: ${b.label}. Needs level ${b.unlockLevel}, costs $${(b.unlockCost ?? 0).toLocaleString()}. Tap for details.`
-                      : `${b.label}: ${(b.recipeIds ?? []).map((id) => RECIPES[id].name).join(', ')}${
-                          pending ? `, ${pending} waiting` : ''
-                        }`
-                  }
-                  ref={bindBubble(b.id, b.screenX, b.screenY)}
-                  data-declutter={prio}
-                  style={{ left: 0, top: 0, willChange: 'transform' }}
-                  className={`pointer-events-auto absolute flex items-center gap-1 rounded-full border shadow-md cursor-pointer ${
-                    compact ? 'pl-0.5 pr-1.5 py-0.5' : 'pl-1 pr-2 py-1'
-                  } ${
-                    b.locked
-                      ? 'bg-slate-950/85 border-sky-400/60'
-                      : pending
-                        ? 'bg-emerald-600/95 border-emerald-300'
-                        : 'bg-slate-950/80 border-slate-600/70'
-                  }`}
-                >
-                  {b.locked && <Lock className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} text-amber-300 ml-1`} />}
-                  <span className={`flex -space-x-1.5 ${b.locked ? 'grayscale opacity-70' : ''}`}>
-                    {shownIds.slice(0, 3).map((id) => (
-                      <PreviewThumb
-                        key={id}
-                        kind="recipe"
-                        id={id}
-                        alt={RECIPES[id].name}
-                        locked={b.locked}
-                        className={`${compact ? 'w-5 h-5' : 'w-6 h-6'} rounded-full ring-1 ring-slate-900`}
-                      />
-                    ))}
-                  </span>
-                  <span className={`font-bold text-white whitespace-nowrap ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
-                    {b.label}
-                  </span>
-                  {b.locked && (
-                    <span
-                      className={`rounded-full px-1.5 font-extrabold whitespace-nowrap ${compact ? 'text-[9px] leading-[14px]' : 'text-[10px] leading-4'} ${
-                        save.restaurantLevel < (b.unlockLevel ?? 1)
-                          ? 'bg-slate-700 text-slate-200'
-                          : b.unlockNeedsLine
-                            ? 'bg-fuchsia-500 text-white'
-                            : save.restaurantCash >= (b.unlockCost ?? 0)
-                              ? 'bg-emerald-400 text-emerald-950'
-                              : 'bg-rose-500/90 text-white'
-                      }`}
-                    >
-                      {save.restaurantLevel < (b.unlockLevel ?? 1)
-                        ? `Lv ${b.unlockLevel} · $${(b.unlockCost ?? 0).toLocaleString()}`
-                        : b.unlockNeedsLine
-                          ? 'Needs specialty'
-                          : `Unlock $${(b.unlockCost ?? 0).toLocaleString()}`}
-                    </span>
-                  )}
-                  {pending > 0 && b.cookProgress === undefined && (
-                    <span className="min-w-4 h-4 px-1 rounded-full bg-white text-emerald-700 text-[9px] font-extrabold flex items-center justify-center">
-                      {pending}
-                    </span>
-                  )}
-                  {stem}
-                </button>
-              );
-            })}
-
-          {compact &&
-            hud.bubbles.filter((b) => b.kind !== 'station').map((b) => {
-              const pct = Math.max(0, Math.min(100, b.patience ?? 100));
-              return (
-                <button
-                  key={b.id}
-                  onClick={() => {
-                    if (b.kind === 'dirty' && b.tableId) engineRef.current?.walkToTable(b.tableId);
-                    else if (b.orderId) engineRef.current?.openCookForOrder(b.orderId);
-                  }}
-                  aria-label={b.kind === 'dirty' ? 'Dirty table' : `${b.label} order`}
-                  ref={bindBubble(b.id, b.screenX, b.screenY)}
-                  style={{
-                    left: 0,
-                    top: 0,
-                    willChange: 'transform',
-                    background:
-                      b.kind === 'dirty'
-                        ? '#0f172a'
-                        : `conic-gradient(${patienceColor(pct)} ${pct}%, rgba(30,41,59,0.9) 0)`,
-                  }}
-                  className="pointer-events-auto absolute w-9 h-9 rounded-full p-[3px] shadow-lg cursor-pointer"
-                >
-                  {b.kind === 'dirty' ? (
-                    <span className="w-full h-full rounded-full bg-slate-950 border border-amber-400/70 flex items-center justify-center">
-                      <Sparkles className="w-4 h-4 text-amber-300" />
-                    </span>
-                  ) : (
-                    <span className="block w-full h-full rounded-full bg-slate-950 overflow-hidden">
-                      {b.recipeId && (
-                        <PreviewThumb kind="recipe" id={b.recipeId} alt={b.label} className="w-full h-full rounded-full" />
-                      )}
-                    </span>
-                  )}
-                  {b.recipeIds && b.recipeIds.length > 1 && (
-                    <span className="absolute -bottom-1 -right-2 flex">
-                      {b.recipeIds.slice(1, 3).map((r, k) => (
-                        <PreviewThumb
-                          key={`${r}_${k}`}
-                          kind="recipe"
-                          id={r}
-                          alt={RECIPES[r].name}
-                          className="w-4 h-4 rounded-full ring-1 ring-slate-900 -ml-1"
-                        />
-                      ))}
-                    </span>
-                  )}
-                  {(b.archetype === 'vip' || b.archetype === 'critic') && (
-                    <span
-                      className={`absolute -top-1 -right-1 w-4 h-4 rounded-full border border-slate-950 flex items-center justify-center ${
-                        b.archetype === 'vip' ? 'bg-amber-400' : 'bg-rose-500'
-                      }`}
-                    >
-                      <Star className="w-2.5 h-2.5 text-slate-950 fill-slate-950" />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          {!compact && hud.bubbles.filter((b) => b.kind !== 'station').map((b) => (
-            <button
-              key={b.id}
-              onClick={() => {
-                if (b.kind === 'dirty' && b.tableId) {
-                  engineRef.current?.walkToTable(b.tableId);
-                } else if (b.orderId) {
-                  engineRef.current?.openCookForOrder(b.orderId);
-                }
-              }}
-              ref={bindBubble(b.id, b.screenX, b.screenY)}
-              style={{ left: 0, top: 0, willChange: 'transform' }}
-              className="pointer-events-auto absolute px-2.5 py-1 rounded-xl bg-slate-950/92 border border-slate-700 shadow-lg text-left cursor-pointer hover:border-amber-400 transition-colors"
-            >
-              {b.kind === 'dirty' ? (
-                <span className="text-[11px] font-bold text-amber-300 flex items-center gap-1 whitespace-nowrap">
-                  <Sparkles className="w-3 h-3" /> Dirty Table
-                </span>
-              ) : (
-                <div className="min-w-[82px]">
-                  <div className="flex items-center justify-between gap-1.5 text-[11px] font-bold text-white whitespace-nowrap">
-                    <span>
-                      {b.label}
-                      {b.recipeIds && b.recipeIds.length > 1 ? ` +${b.recipeIds.length - 1}` : ''}
-                    </span>
-                    {b.archetype === 'vip' && <span className="text-amber-400">VIP</span>}
-                    {b.archetype === 'critic' && <span className="text-rose-400">Critic</span>}
-                  </div>
-                  <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full ${
-                        (b.patience ?? 100) > 50
-                          ? 'bg-emerald-400'
-                          : (b.patience ?? 100) > 25
-                            ? 'bg-amber-400'
-                            : 'bg-rose-500'
-                      }`}
-                      style={{ width: `${Math.max(4, b.patience ?? 100)}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-            </button>
-          ))}
+          {/* Projected 3D Order & Clean Bubbles + floating machine signs (subscribes to the HUD itself) */}
+          <WorldBubbles
+            store={hudStore}
+            compact={compact}
+            restaurantLevel={save.restaurantLevel}
+            restaurantCash={save.restaurantCash}
+            engineRef={engineRef}
+            bindBubble={bindBubble}
+            onLockedTap={setLockedPopup}
+          />
 
           {/* Floating Cash Popups */}
           {popups.map((p) => (
@@ -2375,39 +2164,7 @@ export default function App() {
                 </Overlay>
               )}
 
-              {hud.activeOrders.length > 0 && (
-                <div className="flex items-center gap-1.5">
-                  {hud.activeOrders.slice(0, 5).map((ord) => {
-                    const pct = Math.max(0, Math.round((ord.patience / ord.maxPatience) * 100));
-                    return (
-                      <button
-                        key={ord.id}
-                        onClick={() => engineRef.current?.openCookForOrder(ord.id)}
-                        aria-label={`${RECIPES[ord.recipeId].name}, ${ord.tableId === -1 ? 'takeaway' : `table ${ord.tableId}`}, ${pct}% patience`}
-                        className="pointer-events-auto relative w-11 rounded-lg bg-slate-950/85 border border-slate-700/70 p-0.5 cursor-pointer"
-                      >
-                        <PreviewThumb kind="recipe" id={ord.recipeId} alt={RECIPES[ord.recipeId].name} className="w-full h-8 rounded-md" />
-                        <span className="absolute top-0.5 left-0.5 px-1 rounded bg-slate-950/80 text-[8px] font-bold text-slate-200 leading-tight">
-                          {ord.tableId === -1 ? 'TO GO' : `T${ord.tableId}`}
-                        </span>
-                        {ord.items.length > 1 && (
-                          <span className="absolute top-0.5 right-0.5 px-1 rounded bg-amber-500 text-[8px] font-extrabold text-slate-950 leading-tight">
-                            {ord.items.length - ord.remaining.length}/{ord.items.length}
-                          </span>
-                        )}
-                        <span className="block mt-0.5 h-1 rounded-full bg-slate-800 overflow-hidden">
-                          <span className="block h-full" style={{ width: `${Math.max(6, pct)}%`, background: patienceColor(pct) }} />
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {hud.activeOrders.length > 5 && (
-                    <span className="text-[10px] font-bold text-slate-300 bg-slate-950/80 rounded-md px-1.5 py-1">
-                      +{hud.activeOrders.length - 5}
-                    </span>
-                  )}
-                </div>
-              )}
+              <CompactOrderStrip store={hudStore} engineRef={engineRef} />
 
             </div>
           )}
@@ -2538,7 +2295,7 @@ export default function App() {
               </div>
               <div className="hidden md:flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950/92 border border-slate-700/80 text-xs font-semibold text-slate-200">
                 <MapPin className="w-3.5 h-3.5 text-amber-400" />
-                <span className="whitespace-nowrap">{hud.playerZoneLabel}</span>
+                <span className="whitespace-nowrap">{playerZoneLabel}</span>
               </div>
 
               <button
@@ -2621,41 +2378,7 @@ export default function App() {
           )}
 
           {/* Compact Top-Left Active Orders Strip */}
-          {!compact && hud.activeOrders.length > 0 && (
-            <div className="px-3 sm:px-4 flex flex-col gap-1.5 max-w-[230px]">
-              {hud.activeOrders.slice(0, 3).map((ord) => {
-                const pct = Math.max(0, Math.round((ord.patience / ord.maxPatience) * 100));
-                return (
-                  <button
-                    key={ord.id}
-                    onClick={() => engineRef.current?.openCookForOrder(ord.id)}
-                    className="pointer-events-auto flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/90 hover:bg-slate-900 border border-slate-700/80 text-left cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-white truncate">
-                        {RECIPES[ord.recipeId].name}
-                        {ord.items.length > 1 && (
-                          <span className="ml-1 text-amber-300">
-                            +{ord.remaining.length - 1} · combo {ord.items.length - ord.remaining.length}/{ord.items.length}
-                          </span>
-                        )}
-                      </p>
-                      <p className="text-[10px] text-slate-400 truncate">
-                        {ord.tableId === -1 ? 'Takeaway' : `Table ${ord.tableId}`} · {ord.customerName}
-                      </p>
-                    </div>
-                    <span
-                      className={`font-mono-num text-[11px] font-bold shrink-0 ${
-                        pct > 50 ? 'text-emerald-400' : pct > 25 ? 'text-amber-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {pct}%
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {!compact && <DesktopOrderList store={hudStore} engineRef={engineRef} />}
 
           {/* Right column: serving streak, next quick goal, dish of the day */}
           {drawerTab === 'none' && !dayReport && !showStatus && (
@@ -2664,23 +2387,7 @@ export default function App() {
               style={{ top: compact ? 'calc(max(0.5rem, env(safe-area-inset-top)) + 2.9rem)' : '4.5rem' }}
             >
               {/* Serving streak meter: tips multiply while you keep serving */}
-              {hud.streak.count >= 2 && (
-                <div
-                  className={`flex items-center gap-1.5 rounded-full border shadow-lg ${
-                    compact ? 'px-2 py-1' : 'px-3 py-1.5'
-                  } ${hud.streak.mult > 1 ? 'bg-orange-600/90 border-orange-300' : 'bg-slate-950/85 border-slate-600'}`}
-                  aria-label={`Serving streak ${hud.streak.count}, tips times ${hud.streak.mult}`}
-                >
-                  <Flame className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} text-yellow-200 fill-yellow-300`} />
-                  <span className={`font-mono-num font-extrabold text-white ${compact ? 'text-[11px]' : 'text-xs'}`}>
-                    {hud.streak.count}
-                    {hud.streak.mult > 1 && <span className="text-yellow-200"> · ×{hud.streak.mult}</span>}
-                  </span>
-                  <span className="block w-10 h-1 rounded-full bg-black/30 overflow-hidden">
-                    <span className="block h-full bg-yellow-200" style={{ width: `${Math.round(hud.streak.timeLeft * 100)}%` }} />
-                  </span>
-                </div>
-              )}
+              <StreakMeter store={hudStore} compact={compact} />
               {guideDone && (
                 <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={compact} />
               )}
@@ -2740,10 +2447,10 @@ export default function App() {
               marginLeft: 'env(safe-area-inset-left)',
             }}
           >
-            {!compact && hud.heldRecipe && (
+            {!compact && heldRecipe && (
               <div className="pointer-events-auto flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-xl bg-amber-500 text-slate-950 shadow-lg font-bold text-xs">
                 <Utensils className="w-4 h-4" />
-                <span>Carrying: {RECIPES[hud.heldRecipe].name}</span>
+                <span>Carrying: {RECIPES[heldRecipe].name}</span>
                 <button
                   onClick={handlePutDishOnPass}
                   title="Put on the pass counter (serve later)"
@@ -2764,7 +2471,7 @@ export default function App() {
           </div>
 
           {/* Bottom-Right Context Action Button (Mobile & Desktop) */}
-          {compact && (hud.nearbyPrompt || hud.heldRecipe || showNextPill) && (
+          {compact && (nearbyPrompt || heldRecipe || showNextPill) && (
             <div
               className={`fixed flex flex-col gap-1.5 ${save.joystickSide === 'right' ? 'left-2 items-start' : 'right-2 items-end'}`}
               style={{
@@ -2774,11 +2481,11 @@ export default function App() {
                   : { marginRight: 'env(safe-area-inset-right)' }),
               }}
             >
-              {hud.heldRecipe && (
+              {heldRecipe && (
                 <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-slate-950/85 border border-amber-500/60 pl-0.5 pr-0.5 py-0.5 shadow-md">
-                  <PreviewThumb kind="recipe" id={hud.heldRecipe} alt={RECIPES[hud.heldRecipe].name} className="w-7 h-7 rounded-full" />
+                  <PreviewThumb kind="recipe" id={heldRecipe} alt={RECIPES[heldRecipe].name} className="w-7 h-7 rounded-full" />
                   <span className="text-[10px] font-bold text-amber-200 max-w-[30vw] truncate">
-                    {RECIPES[hud.heldRecipe].name}
+                    {RECIPES[heldRecipe].name}
                   </span>
                   <button
                     onClick={handlePutDishOnPass}
@@ -2796,7 +2503,7 @@ export default function App() {
                   </button>
                 </div>
               )}
-              {hud.nearbyPrompt && (
+              {nearbyPrompt && (
                 <button
                   onClick={() => {
                     haptic(HAPTIC.action);
@@ -2805,7 +2512,7 @@ export default function App() {
                   className="pointer-events-auto flex items-center gap-2 h-12 pl-1.5 pr-3.5 rounded-full bg-amber-500 active:bg-amber-400 active:scale-95 text-slate-950 shadow-xl border-2 border-amber-200 cursor-pointer transition-transform animate-action-pop max-w-[62vw]"
                 >
                   {(() => {
-                    const t = hud.nearbyPrompt.actionType;
+                    const t = nearbyPrompt.actionType;
                     const Icon =
                       t === 'cook_station' ? ChefHat
                       : t === 'serve_table' || t === 'serve_takeaway' ? Utensils
@@ -2827,11 +2534,11 @@ export default function App() {
                   })()}
                   <span className="min-w-0 text-left">
                     <span className="block font-display font-extrabold text-[13px] leading-tight truncate">
-                      {hud.nearbyPrompt.label}
+                      {nearbyPrompt.label}
                     </span>
-                    {hud.nearbyPrompt.sublabel && (
+                    {nearbyPrompt.sublabel && (
                       <span className="block text-[10px] font-semibold text-slate-900/80 leading-tight truncate">
-                        {hud.nearbyPrompt.sublabel}
+                        {nearbyPrompt.sublabel}
                       </span>
                     )}
                   </span>
@@ -2839,13 +2546,13 @@ export default function App() {
               )}
               {/* Phones: the Next step lives in the same "do" column as the action button (they never show
                   together), on the side opposite the joystick, so it can't overlap the held-dish chip or the stick */}
-              {showNextPill && hud.nextAction && (
-                <NextActionPill action={hud.nextAction} compact onGo={goNext} />
+              {showNextPill && nextAction && (
+                <NextActionPill action={nextAction} compact onGo={goNext} />
               )}
             </div>
           )}
 
-          {!compact && hud.nearbyPrompt && (
+          {!compact && nearbyPrompt && (
             <div
               className="fixed right-3 sm:right-5"
               style={{
@@ -2861,7 +2568,7 @@ export default function App() {
                 className="pointer-events-auto flex items-center gap-3 min-h-[64px] px-5 sm:px-5 py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 shadow-2xl border-2 border-amber-200 cursor-pointer transition-transform animate-action-pop"
               >
                 {(() => {
-                  const t = hud.nearbyPrompt.actionType;
+                  const t = nearbyPrompt.actionType;
                   const Icon =
                     t === 'cook_station'
                       ? ChefHat
@@ -2894,11 +2601,11 @@ export default function App() {
                 })()}
                 <div className="text-left">
                   <p className="font-display font-extrabold text-sm leading-tight whitespace-nowrap">
-                    {hud.nearbyPrompt.label}
+                    {nearbyPrompt.label}
                   </p>
-                  {hud.nearbyPrompt.sublabel && (
+                  {nearbyPrompt.sublabel && (
                     <p className="text-[11px] font-semibold text-slate-900 leading-tight whitespace-nowrap">
-                      {hud.nearbyPrompt.sublabel}
+                      {nearbyPrompt.sublabel}
                     </p>
                   )}
                 </div>
@@ -2911,7 +2618,7 @@ export default function App() {
             className="fixed left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 max-w-[96vw]"
             style={{ bottom: `calc(${compact ? '0.375rem' : '0.75rem'} + env(safe-area-inset-bottom))` }}
           >
-            {!compact && showNextPill && hud.nextAction && <NextActionPill action={hud.nextAction} compact={false} onGo={goNext} />}
+            {!compact && showNextPill && nextAction && <NextActionPill action={nextAction} compact={false} onGo={goNext} />}
             <button
               onClick={() => setDockCollapsed((c) => !c)}
               aria-label={dockCollapsed ? 'Show menu' : 'Hide menu'}
@@ -3051,7 +2758,7 @@ export default function App() {
           equipmentLevel={save.equipmentLevels[cookModal.station] ?? 1}
           bulkDiscount={save.bulkIngredientsDiscount}
           restaurantCash={save.restaurantCash}
-          pendingOrders={hud.activeOrders}
+          pendingOrders={modalOrders}
           suggestedOrder={cookModal.suggestedOrder}
           dailySpecial={save.dailySpecial}
           onComplete={handleCookingComplete}
@@ -3083,7 +2790,7 @@ export default function App() {
         activeTab={drawerTab}
         initialSubTab={drawerSubTab}
         save={save}
-        inVehicle={hud.inVehicle}
+        inVehicle={inVehicle}
         onClose={() => setDrawerTab('none')}
         onUnlockRecipe={handleUnlockRecipe}
         onUnlockSpecialtyLine={handleUnlockSpecialtyLine}
@@ -3169,9 +2876,7 @@ export default function App() {
           onHowToPlay={() => setShowHowTo(true)}
         />
       )}
-      {tutorialOn && hud.guidePointer && !hud.guidePointer.onScreen && drawerTab === 'none' && !cookModal && (
-        <GuideEdgePointer x={hud.guidePointer.x} y={hud.guidePointer.y} angle={hud.guidePointer.angle} />
-      )}
+      {tutorialOn && drawerTab === 'none' && !cookModal && <LiveGuidePointer store={hudStore} />}
       {lockedSheet && (
         <Overlay onClose={() => setLockedSheet(null)}>
           <FeatureLockedSheet feature={lockedSheet} restaurantLevel={save.restaurantLevel} xp={save.xp} onClose={() => setLockedSheet(null)} />
@@ -3472,3 +3177,399 @@ function NextActionPill({ action, onGo, compact }: { action: NextAction; onGo: (
     </button>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Live HUD pieces: each subscribes to the engine's HUD snapshot by itself, so the
+// rest of the app doesn't re-render ~18 times a second along with them.
+// ---------------------------------------------------------------------------
+type EngineRef = React.MutableRefObject<RestaurantWorldEngine | null>;
+
+/** 3D-anchored bubbles: machine signs, order bubbles and dirty-table markers (positioned per frame by App). */
+const WorldBubbles = memo(function WorldBubbles({
+  store,
+  compact,
+  restaurantLevel,
+  restaurantCash,
+  engineRef,
+  bindBubble,
+  onLockedTap,
+}: {
+  store: HudStore;
+  compact: boolean;
+  restaurantLevel: number;
+  restaurantCash: number;
+  engineRef: EngineRef;
+  bindBubble: (id: string, sx: number, sy: number) => (el: HTMLElement | null) => void;
+  onLockedTap: (type: StationType) => void;
+}) {
+  const bubbles = useHudSelector(store, (s) => s.bubbles);
+  return (
+    <>
+      {/* Floating machine signs: dish pictures show what each machine makes */}
+      {bubbles
+        .filter((b) => b.kind === 'station' && b.stationType)
+        // Locked machines only show their sign when they can be bought now (the hologram itself is tappable)
+        .filter(
+          (b) =>
+            !b.locked ||
+            (restaurantLevel >= (b.unlockLevel ?? 1) && !b.unlockNeedsLine && restaurantCash >= (b.unlockCost ?? 0))
+        )
+        .map((b, _i, all) => {
+          const pending = b.pendingCount ?? 0;
+          const cooking = !b.locked && b.cookingRecipeId && (b.cookReady || b.cookProgress !== undefined);
+          // Full signs only where they matter; with 4+ machines the rest shrink to a dish chip
+          const activeSigns = all.filter((x) => !x.locked).length;
+          const expanded = b.locked || pending > 0 || !!b.near || activeSigns <= 3;
+          const prio = cooking ? (b.cookReady ? 5 : 4) : pending > 0 ? 3 : b.near ? 2 : b.locked ? 1 : 0;
+          const stem = (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute left-1/2 top-full -translate-x-1/2 w-0.5 rounded-full bg-white/55"
+              style={{ height: 'var(--stem, 0px)' }}
+            />
+          );
+          if (cooking) {
+            // While a machine is busy its sign shrinks to one small round badge: dish, timer ring, stars
+            return (
+              <button
+                key={b.id}
+                onClick={() => {
+                  haptic(HAPTIC.tap);
+                  engineRef.current?.openCookAtStation(b.stationType!);
+                }}
+                aria-label={`${b.label}: ${RECIPES[b.cookingRecipeId!].name} ${
+                  b.cookReady ? 'is ready, step into the circle to take it' : `cooking, ${b.cookSecondsLeft ?? 0} seconds left`
+                }`}
+                ref={bindBubble(b.id, b.screenX, b.screenY)}
+                data-declutter={prio}
+                style={{ left: 0, top: 0, willChange: 'transform' }}
+                className="pointer-events-auto absolute cursor-pointer"
+              >
+                <CookTimerBadge bubble={b} compact={compact} />
+                {stem}
+              </button>
+            );
+          }
+          if (!expanded) {
+            // Idle machine, far from the chef: one round dish chip, the count of dishes it makes
+            const ids = b.recipeIds ?? [];
+            return (
+              <button
+                key={b.id}
+                onClick={() => {
+                  haptic(HAPTIC.tap);
+                  engineRef.current?.openCookAtStation(b.stationType!);
+                }}
+                aria-label={`${b.label}: ${ids.map((id) => RECIPES[id].name).join(', ')}`}
+                ref={bindBubble(b.id, b.screenX, b.screenY)}
+                data-declutter={prio}
+                style={{ left: 0, top: 0, willChange: 'transform' }}
+                className={`pointer-events-auto absolute cursor-pointer rounded-full border border-slate-600/70 bg-slate-950/80 shadow-md p-0.5 ${
+                  compact ? 'w-7 h-7' : 'w-8 h-8'
+                }`}
+              >
+                {ids[0] && <PreviewThumb kind="recipe" id={ids[0]} alt="" className="w-full h-full rounded-full" />}
+                {ids.length > 1 && (
+                  <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-slate-800 border border-slate-500 text-[8px] leading-[13px] font-extrabold text-slate-100 text-center">
+                    {ids.length}
+                  </span>
+                )}
+                {stem}
+              </button>
+            );
+          }
+          const shownIds = pending > 0 && b.pendingRecipeIds?.length ? b.pendingRecipeIds : (b.recipeIds ?? []);
+          return (
+            <button
+              key={b.id}
+              onClick={() => {
+                haptic(HAPTIC.tap);
+                if (b.locked) {
+                  // Locked machine: price, level, benefits and an unlock button
+                  sound.playClick();
+                  onLockedTap(b.stationType!);
+                } else {
+                  engineRef.current?.openCookAtStation(b.stationType!);
+                }
+              }}
+              aria-label={
+                b.locked
+                  ? `Locked machine: ${b.label}. Needs level ${b.unlockLevel}, costs $${(b.unlockCost ?? 0).toLocaleString()}. Tap for details.`
+                  : `${b.label}: ${(b.recipeIds ?? []).map((id) => RECIPES[id].name).join(', ')}${
+                      pending ? `, ${pending} waiting` : ''
+                    }`
+              }
+              ref={bindBubble(b.id, b.screenX, b.screenY)}
+              data-declutter={prio}
+              style={{ left: 0, top: 0, willChange: 'transform' }}
+              className={`pointer-events-auto absolute flex items-center gap-1 rounded-full border shadow-md cursor-pointer ${
+                compact ? 'pl-0.5 pr-1.5 py-0.5' : 'pl-1 pr-2 py-1'
+              } ${
+                b.locked
+                  ? 'bg-slate-950/85 border-sky-400/60'
+                  : pending
+                    ? 'bg-emerald-600/95 border-emerald-300'
+                    : 'bg-slate-950/80 border-slate-600/70'
+              }`}
+            >
+              {b.locked && <Lock className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} text-amber-300 ml-1`} />}
+              <span className={`flex -space-x-1.5 ${b.locked ? 'grayscale opacity-70' : ''}`}>
+                {shownIds.slice(0, 3).map((id) => (
+                  <PreviewThumb
+                    key={id}
+                    kind="recipe"
+                    id={id}
+                    alt={RECIPES[id].name}
+                    locked={b.locked}
+                    className={`${compact ? 'w-5 h-5' : 'w-6 h-6'} rounded-full ring-1 ring-slate-900`}
+                  />
+                ))}
+              </span>
+              <span className={`font-bold text-white whitespace-nowrap ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
+                {b.label}
+              </span>
+              {b.locked && (
+                <span
+                  className={`rounded-full px-1.5 font-extrabold whitespace-nowrap ${compact ? 'text-[9px] leading-[14px]' : 'text-[10px] leading-4'} ${
+                    restaurantLevel < (b.unlockLevel ?? 1)
+                      ? 'bg-slate-700 text-slate-200'
+                      : b.unlockNeedsLine
+                        ? 'bg-fuchsia-500 text-white'
+                        : restaurantCash >= (b.unlockCost ?? 0)
+                          ? 'bg-emerald-400 text-emerald-950'
+                          : 'bg-rose-500/90 text-white'
+                  }`}
+                >
+                  {restaurantLevel < (b.unlockLevel ?? 1)
+                    ? `Lv ${b.unlockLevel} · $${(b.unlockCost ?? 0).toLocaleString()}`
+                    : b.unlockNeedsLine
+                      ? 'Needs specialty'
+                      : `Unlock $${(b.unlockCost ?? 0).toLocaleString()}`}
+                </span>
+              )}
+              {pending > 0 && b.cookProgress === undefined && (
+                <span className="min-w-4 h-4 px-1 rounded-full bg-white text-emerald-700 text-[9px] font-extrabold flex items-center justify-center">
+                  {pending}
+                </span>
+              )}
+              {stem}
+            </button>
+          );
+        })}
+
+      {compact &&
+        bubbles.filter((b) => b.kind !== 'station').map((b) => {
+          const pct = Math.max(0, Math.min(100, b.patience ?? 100));
+          return (
+            <button
+              key={b.id}
+              onClick={() => {
+                if (b.kind === 'dirty' && b.tableId) engineRef.current?.walkToTable(b.tableId);
+                else if (b.orderId) engineRef.current?.openCookForOrder(b.orderId);
+              }}
+              aria-label={b.kind === 'dirty' ? 'Dirty table' : `${b.label} order`}
+              ref={bindBubble(b.id, b.screenX, b.screenY)}
+              style={{
+                left: 0,
+                top: 0,
+                willChange: 'transform',
+                background:
+                  b.kind === 'dirty'
+                    ? '#0f172a'
+                    : `conic-gradient(${patienceColor(pct)} ${pct}%, rgba(30,41,59,0.9) 0)`,
+              }}
+              className="pointer-events-auto absolute w-9 h-9 rounded-full p-[3px] shadow-lg cursor-pointer"
+            >
+              {b.kind === 'dirty' ? (
+                <span className="w-full h-full rounded-full bg-slate-950 border border-amber-400/70 flex items-center justify-center">
+                  <Sparkles className="w-4 h-4 text-amber-300" />
+                </span>
+              ) : (
+                <span className="block w-full h-full rounded-full bg-slate-950 overflow-hidden">
+                  {b.recipeId && (
+                    <PreviewThumb kind="recipe" id={b.recipeId} alt={b.label} className="w-full h-full rounded-full" />
+                  )}
+                </span>
+              )}
+              {b.recipeIds && b.recipeIds.length > 1 && (
+                <span className="absolute -bottom-1 -right-2 flex">
+                  {b.recipeIds.slice(1, 3).map((r, k) => (
+                    <PreviewThumb
+                      key={`${r}_${k}`}
+                      kind="recipe"
+                      id={r}
+                      alt={RECIPES[r].name}
+                      className="w-4 h-4 rounded-full ring-1 ring-slate-900 -ml-1"
+                    />
+                  ))}
+                </span>
+              )}
+              {(b.archetype === 'vip' || b.archetype === 'critic') && (
+                <span
+                  className={`absolute -top-1 -right-1 w-4 h-4 rounded-full border border-slate-950 flex items-center justify-center ${
+                    b.archetype === 'vip' ? 'bg-amber-400' : 'bg-rose-500'
+                  }`}
+                >
+                  <Star className="w-2.5 h-2.5 text-slate-950 fill-slate-950" />
+                </span>
+              )}
+            </button>
+          );
+        })}
+      {!compact && bubbles.filter((b) => b.kind !== 'station').map((b) => (
+        <button
+          key={b.id}
+          onClick={() => {
+            if (b.kind === 'dirty' && b.tableId) {
+              engineRef.current?.walkToTable(b.tableId);
+            } else if (b.orderId) {
+              engineRef.current?.openCookForOrder(b.orderId);
+            }
+          }}
+          ref={bindBubble(b.id, b.screenX, b.screenY)}
+          style={{ left: 0, top: 0, willChange: 'transform' }}
+          className="pointer-events-auto absolute px-2.5 py-1 rounded-xl bg-slate-950/92 border border-slate-700 shadow-lg text-left cursor-pointer hover:border-amber-400 transition-colors"
+        >
+          {b.kind === 'dirty' ? (
+            <span className="text-[11px] font-bold text-amber-300 flex items-center gap-1 whitespace-nowrap">
+              <Sparkles className="w-3 h-3" /> Dirty Table
+            </span>
+          ) : (
+            <div className="min-w-[82px]">
+              <div className="flex items-center justify-between gap-1.5 text-[11px] font-bold text-white whitespace-nowrap">
+                <span>
+                  {b.label}
+                  {b.recipeIds && b.recipeIds.length > 1 ? ` +${b.recipeIds.length - 1}` : ''}
+                </span>
+                {b.archetype === 'vip' && <span className="text-amber-400">VIP</span>}
+                {b.archetype === 'critic' && <span className="text-rose-400">Critic</span>}
+              </div>
+              <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full ${
+                    (b.patience ?? 100) > 50
+                      ? 'bg-emerald-400'
+                      : (b.patience ?? 100) > 25
+                        ? 'bg-amber-400'
+                        : 'bg-rose-500'
+                  }`}
+                  style={{ width: `${Math.max(4, b.patience ?? 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </button>
+      ))}
+    </>
+  );
+});
+
+/** Phone: the row of waiting-order chips under the status bar. */
+const CompactOrderStrip = memo(function CompactOrderStrip({ store, engineRef }: { store: HudStore; engineRef: EngineRef }) {
+  const orders = useHudSelector(store, (s) => s.activeOrders);
+  if (orders.length === 0) return null;
+  return (
+    <div className="flex items-center gap-1.5">
+      {orders.slice(0, 5).map((ord) => {
+        const pct = Math.max(0, Math.round((ord.patience / ord.maxPatience) * 100));
+        return (
+          <button
+            key={ord.id}
+            onClick={() => engineRef.current?.openCookForOrder(ord.id)}
+            aria-label={`${RECIPES[ord.recipeId].name}, ${ord.tableId === -1 ? 'takeaway' : `table ${ord.tableId}`}, ${pct}% patience`}
+            className="pointer-events-auto relative w-11 rounded-lg bg-slate-950/85 border border-slate-700/70 p-0.5 cursor-pointer"
+          >
+            <PreviewThumb kind="recipe" id={ord.recipeId} alt={RECIPES[ord.recipeId].name} className="w-full h-8 rounded-md" />
+            <span className="absolute top-0.5 left-0.5 px-1 rounded bg-slate-950/80 text-[8px] font-bold text-slate-200 leading-tight">
+              {ord.tableId === -1 ? 'TO GO' : `T${ord.tableId}`}
+            </span>
+            {ord.items.length > 1 && (
+              <span className="absolute top-0.5 right-0.5 px-1 rounded bg-amber-500 text-[8px] font-extrabold text-slate-950 leading-tight">
+                {ord.items.length - ord.remaining.length}/{ord.items.length}
+              </span>
+            )}
+            <span className="block mt-0.5 h-1 rounded-full bg-slate-800 overflow-hidden">
+              <span className="block h-full" style={{ width: `${Math.max(6, pct)}%`, background: patienceColor(pct) }} />
+            </span>
+          </button>
+        );
+      })}
+      {orders.length > 5 && (
+        <span className="text-[10px] font-bold text-slate-300 bg-slate-950/80 rounded-md px-1.5 py-1">
+          +{orders.length - 5}
+        </span>
+      )}
+    </div>
+  );
+});
+
+/** Desktop: the top-left list of waiting orders. */
+const DesktopOrderList = memo(function DesktopOrderList({ store, engineRef }: { store: HudStore; engineRef: EngineRef }) {
+  const orders = useHudSelector(store, (s) => s.activeOrders);
+  if (orders.length === 0) return null;
+  return (
+    <div className="px-3 sm:px-4 flex flex-col gap-1.5 max-w-[230px]">
+      {orders.slice(0, 3).map((ord) => {
+        const pct = Math.max(0, Math.round((ord.patience / ord.maxPatience) * 100));
+        return (
+          <button
+            key={ord.id}
+            onClick={() => engineRef.current?.openCookForOrder(ord.id)}
+            className="pointer-events-auto flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/90 hover:bg-slate-900 border border-slate-700/80 text-left cursor-pointer"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-white truncate">
+                {RECIPES[ord.recipeId].name}
+                {ord.items.length > 1 && (
+                  <span className="ml-1 text-amber-300">
+                    +{ord.remaining.length - 1} · combo {ord.items.length - ord.remaining.length}/{ord.items.length}
+                  </span>
+                )}
+              </p>
+              <p className="text-[10px] text-slate-400 truncate">
+                {ord.tableId === -1 ? 'Takeaway' : `Table ${ord.tableId}`} · {ord.customerName}
+              </p>
+            </div>
+            <span
+              className={`font-mono-num text-[11px] font-bold shrink-0 ${
+                pct > 50 ? 'text-emerald-400' : pct > 25 ? 'text-amber-400' : 'text-rose-400'
+              }`}
+            >
+              {pct}%
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+});
+
+/** Serving streak meter: tips multiply while you keep serving. */
+const StreakMeter = memo(function StreakMeter({ store, compact }: { store: HudStore; compact: boolean }) {
+  const streak = useHudSelector(store, (s) => s.streak, shallowEqual);
+  if (streak.count < 2) return null;
+  return (
+    <div
+      className={`flex items-center gap-1.5 rounded-full border shadow-lg ${
+        compact ? 'px-2 py-1' : 'px-3 py-1.5'
+      } ${streak.mult > 1 ? 'bg-orange-600/90 border-orange-300' : 'bg-slate-950/85 border-slate-600'}`}
+      aria-label={`Serving streak ${streak.count}, tips times ${streak.mult}`}
+    >
+      <Flame className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} text-yellow-200 fill-yellow-300`} />
+      <span className={`font-mono-num font-extrabold text-white ${compact ? 'text-[11px]' : 'text-xs'}`}>
+        {streak.count}
+        {streak.mult > 1 && <span className="text-yellow-200"> · ×{streak.mult}</span>}
+      </span>
+      <span className="block w-10 h-1 rounded-full bg-black/30 overflow-hidden">
+        <span className="block h-full bg-yellow-200" style={{ width: `${Math.round(streak.timeLeft * 100)}%` }} />
+      </span>
+    </div>
+  );
+});
+
+/** Tutorial arrow at the screen edge when the target is off-screen. */
+const LiveGuidePointer = memo(function LiveGuidePointer({ store }: { store: HudStore }) {
+  const p = useHudSelector(store, (s) => s.guidePointer, shallowEqual);
+  if (!p || p.onScreen) return null;
+  return <GuideEdgePointer x={p.x} y={p.y} angle={p.angle} />;
+});
