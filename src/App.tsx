@@ -155,7 +155,8 @@ import {
   NextAction,
   NextActionKind,
 } from './game/types';
-import { RestaurantWorldEngine } from './game/worldEngine';
+import { RestaurantWorldEngine, type EngineCallbacks } from './game/worldEngine';
+import { StartupErrorScreen } from './components/StartupError';
 import { HAPTIC, haptic, isTouchDevice, resolveQuality, setHapticsEnabled } from './game/mobile';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { createHudStore, shallowEqual, useHudSelector, type HudStore } from './ui/hudStore';
@@ -490,13 +491,15 @@ export default function App() {
   const [bootDone, setBootDone] = useState(1); // the code has loaded: "Unpack the kitchen" is done
   const [bootLeaving, setBootLeaving] = useState(false);
   const [bootGone, setBootGone] = useState(false);
+  // The 3D engine couldn't start on this device: a help screen replaces the game
+  const [graphicsFailed, setGraphicsFailed] = useState(false);
 
   // Mount Three.js engine once in isolated container
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
 
-    const engine = new RestaurantWorldEngine(mount, saveRef, {
+    const callbacks: EngineCallbacks = {
       onHudUpdate: (snapshot) => hudStore.set(snapshot),
       onOrderServed: (recipeId, revenue, tip, repDelta, xpGain, _pos, info) => {
         const total = revenue + tip;
@@ -679,7 +682,19 @@ export default function App() {
       },
       onDayEnded: () => dayEndedRef.current(),
       onStaffTaskDone: (staffId) => staffTaskDoneRef.current(staffId),
-    });
+    };
+
+    // Phones that can't start 3D graphics (no WebGL 2, blocked GPU) used to get a blank screen:
+    // show a clear message instead
+    let engine: RestaurantWorldEngine;
+    try {
+      engine = new RestaurantWorldEngine(mount, saveRef, callbacks);
+    } catch (err) {
+      console.error('3D engine failed to start', err);
+      mount.replaceChildren();
+      setGraphicsFailed(true);
+      return;
+    }
 
     engineRef.current = engine;
 
@@ -1962,7 +1977,8 @@ export default function App() {
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 
       {/* Title Screen */}
-      {!bootGone && <LoadingScreen done={bootDone} leaving={bootLeaving} />}
+      {graphicsFailed && <StartupErrorScreen kind="graphics" />}
+      {!bootGone && !graphicsFailed && <LoadingScreen done={bootDone} leaving={bootLeaving} />}
       {screen === 'title' && (
         <TitleScreen
           hasSavedCareer={hasSavedCareer}

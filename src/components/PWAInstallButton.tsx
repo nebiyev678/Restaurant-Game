@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Smartphone } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { IS_NATIVE_APP } from '../platform';
 
 interface PWAInstallButtonProps {
   variant?: 'title' | 'settings';
@@ -10,7 +11,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 't
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
-  if (isInstalled) {
+  // Already the Android app: nothing to install
+  if (isInstalled || IS_NATIVE_APP) {
     return null;
   }
 

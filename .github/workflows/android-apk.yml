@@ -53,6 +53,10 @@ jobs:
         run: bun add @capacitor/core@^8 @capacitor/android@^8 @capacitor/cli@^8 @capacitor/assets
 
       - name: Build the game
+        # Test APK only: keeps the hidden tester panel (tap the credits 7 times in Settings).
+        # Play Store builds and the website are made without it.
+        env:
+          VITE_TESTER_TOOLS: 'true'
         run: bun run build
 
       - name: Capacitor config as JSON (the CLI can't read .ts with TypeScript 7)

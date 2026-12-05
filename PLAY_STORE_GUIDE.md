@@ -81,6 +81,13 @@ npm run android:sync     # builds the game and copies it into the Android projec
 npm run android:open     # opens Android Studio
 ```
 
+The hidden tester panel (+$10,000, +1 level, jump to any restaurant) is **left out** of these builds, so
+Play Store players never see it. Want it in a build for your own testing? Build with
+`VITE_TESTER_TOOLS=true npm run android:sync` (on Windows PowerShell: `$env:VITE_TESTER_TOOLS="true"; npm run android:sync`).
+The sideload test APK from GitHub Actions always has it.
+
+Store screenshots (portrait, 1080 x 1920) are in `store-assets/screenshots/`.
+
 **Bump the version before each upload.** In `android/app/build.gradle`:
 
 ```gradle
@@ -120,7 +127,7 @@ In Android Studio: **Build → Generate Signed App Bundle / APK → Android App 
 | Content rating | Fill in the questionnaire honestly: cartoon cooking/management game, no violence, no gambling, no user-generated content or chat, no purchases |
 | Target audience | Pick the age groups you want. Choosing ages **under 13** adds Google's *Families* policy requirements; **13+** keeps setup simpler. |
 | News app | No |
-| Data safety | **No data collected** and **no data shared**. The game keeps progress only on the device (local storage) and has no accounts, ads or analytics. Fonts are fetched from Google Fonts. |
+| Data safety | **No data collected** and **no data shared**. The game keeps progress only on the device (local storage) and has no accounts, ads or analytics. The game makes no network requests: fonts and models are packed inside the app. |
 | Government app / financial features / health | No |
 
 3. **Store listing** (Grow → Store presence → Main store listing):
