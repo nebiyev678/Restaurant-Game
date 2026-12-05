@@ -162,7 +162,8 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 const STORAGE_KEY = 'restaurant_empire_save_v1';
 
 /** Short money for the compact phone HUD: 850 → $850 · 1,574 → $1.57K · 12,400 → $12.4K · 2,300,000 → $2.3M */
-function shortMoney(n: number): string {
+/** "$8.67K". With tight (the phone HUD pill), at most ~3 characters of number: $46K, $1.2M. */
+function shortMoney(n: number, tight = false): string {
   const abs = Math.abs(n);
   if (abs < 1000) return `$${Math.round(n)}`;
   // Drop trailing zeros only after a decimal point (1.50 → 1.5, 150 stays 150)
@@ -171,10 +172,10 @@ function shortMoney(n: number): string {
     return t.includes('.') ? t.replace(/\.?0+$/, '') : t;
   };
   const k = abs / 1000;
-  const kDigits = k < 10 ? 2 : k < 100 ? 1 : 0;
+  const kDigits = tight ? (k < 10 ? 2 : 0) : k < 10 ? 2 : k < 100 ? 1 : 0;
   if (Number(k.toFixed(kDigits)) < 1000) return `${n < 0 ? '-' : ''}$${fmt(k, kDigits)}K`;
   const m = abs / 1_000_000;
-  return `${n < 0 ? '-' : ''}$${fmt(m, m < 10 ? 2 : 1)}M`;
+  return `${n < 0 ? '-' : ''}$${fmt(m, tight ? (m < 10 ? 1 : 0) : m < 10 ? 2 : 1)}M`;
 }
 
 function patienceColor(pct: number): string {
@@ -2280,16 +2281,19 @@ export default function App() {
                   }}
                   aria-expanded={showStatus}
                   aria-label="Restaurant cash, wallet and reputation. Tap for details"
-                  className={`${HUD_PILL} pointer-events-auto flex items-center gap-2 min-w-0 h-9 pl-2.5 pr-1.5 cursor-pointer`}
+                  className={`${HUD_PILL} pointer-events-auto flex items-center gap-1 min-w-0 overflow-hidden h-9 pl-2 pr-1.5 cursor-pointer`}
                 >
-                  <HudStat icon={<Coins className="w-4 h-4 text-emerald-400" />} value={shortMoney(save.restaurantCash)} label="Restaurant cash" />
-                  <HudStat icon={<Wallet className="w-4 h-4 text-sky-400" />} value={shortMoney(save.personalWallet)} label="Wallet" />
-                  <HudStat icon={<Star className="w-4 h-4 fill-amber-400 text-amber-400" />} value={save.reputation.toFixed(1)} label="Reputation" />
-                  {cleanInfo.tone !== 'good' && (
-                    <span aria-label="Cleanliness low" className={`flex items-center ${cleanInfo.tone === 'ok' ? 'text-amber-300' : 'text-rose-400'}`}>
-                      <Sparkles className="w-4 h-4" />
-                    </span>
-                  )}
+                  {/* Stats can shrink; the arrow sits outside them so it always stays inside the pill */}
+                  <span className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+                    <HudStat compact icon={<Coins className="w-3.5 h-3.5 text-emerald-400" />} value={shortMoney(save.restaurantCash, true)} label="Restaurant cash" />
+                    <HudStat compact icon={<Wallet className="w-3.5 h-3.5 text-sky-400" />} value={shortMoney(save.personalWallet, true)} label="Wallet" />
+                    <HudStat compact icon={<Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />} value={save.reputation.toFixed(1)} label="Reputation" />
+                    {cleanInfo.tone !== 'good' && (
+                      <span aria-label="Cleanliness low" className={`flex items-center shrink-0 ${cleanInfo.tone === 'ok' ? 'text-amber-300' : 'text-rose-400'}`}>
+                        <Sparkles className="w-4 h-4" />
+                      </span>
+                    )}
+                  </span>
                   <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${showStatus ? 'rotate-180' : ''}`} />
                 </button>
                 <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
@@ -2309,8 +2313,9 @@ export default function App() {
                     className={`${HUD_PILL} flex items-center gap-1.5 h-9 px-2.5 font-mono-num text-[12px] font-bold text-slate-100`}
                     aria-label={`Day ${save.dayNumber}, ${formatClock(saveRef.current.timeOfDay)}. Served ${save.today.customersServed} of ${starTarget} for 2 stars`}
                   >
-                    {formatClock(saveRef.current.timeOfDay)}
-                    <span className="flex items-center gap-1 pl-1.5 border-l border-slate-700 text-amber-300">
+                    {/* Phones under 430 px wide (nearly all): served count only; the time is in the details panel */}
+                    <span className="max-[429px]:hidden">{formatClock(saveRef.current.timeOfDay)}</span>
+                    <span className="flex items-center gap-1 pl-1.5 border-l border-slate-700 text-amber-300 max-[429px]:pl-0 max-[429px]:border-l-0">
                       <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
                       {save.today.customersServed}/{starTarget}
                     </span>
@@ -2341,7 +2346,7 @@ export default function App() {
                     <div className="h-full bg-amber-400" style={{ width: `${Math.min(100, (save.xp / nextXp) * 100)}%` }} />
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-2">
-                    <StatusCell icon={<Clock className="w-4 h-4 text-indigo-300" />} label="Day" value={`${save.dayNumber}`} />
+                    <StatusCell icon={<Clock className="w-4 h-4 text-indigo-300" />} label="Day" value={`${save.dayNumber} · ${formatClock(saveRef.current.timeOfDay)}`} />
                     <StatusCell
                       icon={<Sparkles className={`w-4 h-4 ${cleanInfo.tone === 'good' ? 'text-emerald-300' : cleanInfo.tone === 'ok' ? 'text-amber-300' : 'text-rose-400'}`} />}
                       label="Cleanliness"
@@ -3402,11 +3407,11 @@ function CookTimerBadge({ bubble: b, compact }: { bubble: ProjectedBubble; compa
 const HUD_PILL = 'rounded-full bg-slate-950/85 border border-slate-700/70 shadow-md';
 const HUD_PANEL = 'rounded-2xl bg-slate-950/92 border border-slate-700/70 shadow-xl';
 
-function HudStat({ icon, value, label }: { icon: React.ReactNode; value: string; label: string }) {
+function HudStat({ icon, value, label, compact = false }: { icon: React.ReactNode; value: string; label: string; compact?: boolean }) {
   return (
-    <span className="flex items-center gap-1 shrink-0" aria-label={`${label} ${value}`}>
+    <span className={`flex items-center shrink-0 ${compact ? 'gap-0.5' : 'gap-1'}`} aria-label={`${label} ${value}`}>
       {icon}
-      <span className="font-mono-num text-[13px] font-bold text-white leading-none">{value}</span>
+      <span className={`font-mono-num font-bold text-white leading-none ${compact ? 'text-[12.5px] tracking-[-0.04em]' : 'text-[13px]'}`}>{value}</span>
     </span>
   );
 }
