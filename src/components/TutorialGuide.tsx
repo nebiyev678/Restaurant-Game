@@ -31,10 +31,13 @@ export const TutorialGuide: React.FC<TutorialGuideProps> = ({ step, isTouch, joy
     <button
       onClick={onNext}
       disabled={!ready}
-      className={`shrink-0 px-3 py-1.5 rounded-lg text-[12px] font-extrabold ${
-        ready ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer' : 'bg-slate-800 text-slate-400 cursor-default'
+      className={`px-3 py-1.5 rounded-lg text-[12px] font-extrabold ${
+        ready
+          ? 'shrink-0 bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer'
+          : 'min-w-0 truncate bg-slate-800 text-slate-400 cursor-default'
       }`}
     >
+      {/* While waiting, the hint can be long: it shrinks and ends with "…" instead of leaving the screen */}
       {ready ? s.buttonLabel ?? 'Next' : s.waitingHint ?? 'Wait…'}
     </button>
   ) : null;
@@ -42,11 +45,16 @@ export const TutorialGuide: React.FC<TutorialGuideProps> = ({ step, isTouch, joy
 
   if (folded && canFold) {
     return (
-      <div className="fixed z-30 left-1/2 -translate-x-1/2 pointer-events-none" style={{ top }} role="dialog" aria-label={`Tutorial step ${step + 1}: ${s.title}`}>
+      <div
+        className="fixed z-30 left-1/2 -translate-x-1/2 pointer-events-none w-max max-w-[calc(100vw-1rem)]"
+        style={{ top }}
+        role="dialog"
+        aria-label={`Tutorial step ${step + 1}: ${s.title}`}
+      >
         <div className="pointer-events-auto flex items-center gap-2 rounded-full bg-slate-950/90 border border-amber-400/70 shadow-lg pl-2 pr-1 py-1">
-          <button onClick={() => setFolded(false)} className="flex items-center gap-1.5 cursor-pointer" aria-label="Show tutorial tip">
+          <button onClick={() => setFolded(false)} className="shrink-0 flex items-center gap-1.5 cursor-pointer" aria-label="Show tutorial tip">
             <span className="text-base leading-none" aria-hidden>{s.icon}</span>
-            <span className="text-[12px] font-bold text-white max-w-[44vw] truncate">{s.title}</span>
+            <span className="text-[12px] font-bold text-white max-w-[38vw] truncate">{s.title}</span>
             <span className="font-mono-num text-[10px] font-bold text-amber-300">{step + 1}/{GUIDE_STEPS.length}</span>
             <ChevronDown className="w-4 h-4 text-slate-300" />
           </button>
