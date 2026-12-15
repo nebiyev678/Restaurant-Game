@@ -1,4 +1,4 @@
-# Restaurant Empire: Android Game Audit (Phase 1)
+# Restaurant Empire: Android Game Audit (Phase 1, with Phase 2 status)
 
 **Date:** 2026-12-15
 **Branch audited:** `claude/practical-goodall-z8jfxh` (includes v1.0.1 tutorial-pill fix and v1.0.2 shadow/ring fix)
@@ -21,6 +21,42 @@
 - **NEEDS DEVICE**: cannot be judged without a real Android phone.
 
 Headless Chromium uses a software GPU (SwiftShader). Performance numbers below are therefore **counts** (draw calls, triangles, textures), not FPS.
+
+---
+
+## Phase 2 status (updated 2026-12-15, build v1.0.4)
+
+Details of every fix and test are in `ANDROID_GAME_FIX_REPORT.md`. The original findings below are kept unchanged for reference.
+
+| ID | Severity | Status | Note |
+|---|---|---|---|
+| AUD-001 | High | **FIXED, verified** | textures flat at 101 after 20 rebuilds (was 942) |
+| AUD-002 | High | **FIXED, verified** | 18/18 damaged-save cases play; "Start a new game" after a repeat crash |
+| AUD-003 | Medium | **FIXED, verified** | only real WebGL failures show the graphics screen |
+| AUD-004 | Medium | **FIXED, verified** | audio suspended and music timer stopped in the background |
+| AUD-005 | Medium | NOT FIXED | chef model kept, at the owner's request; decor merging needs real-phone FPS first (Phase 3) |
+| AUD-006 | Medium | OPEN: owner decision | portrait only, or both orientations |
+| AUD-007 | Low | OPEN: owner decision | gameplay balance, left unchanged |
+| AUD-008 | Low | **FIXED, verified** | closing during the flash starts the dish once, at once |
+| AUD-009 | Low | **FIXED, verified** | no save from the title screen before a career starts |
+| AUD-010 | Low | **FIXED, verified** | one-time notice after an unreadable save was replaced |
+| AUD-011 | Low | **FIXED, verified** | 394 KB image removed from the app |
+| AUD-012 | Low | **FIXED, verified** | 8 unused packages and the AI Studio leftovers removed |
+| AUD-013 | Low | **FIXED, verified** | ~1,250 lines of unused code removed; 3 unused callback parameters kept |
+| AUD-014 | Low | NOT A BUG | both joysticks are used (touch / desktop) |
+| AUD-015 | Low | NOT FIXED | low gain for local files; see the fix report |
+| AUD-016 | Low | **FIXED, verified** | `THREE.Clock` replaced. The ReadPixels warning comes from the test browser, not the game. |
+| AUD-017 | Low | **CONFIRMED, then FIXED** | rings were at 0.06/0.07 under the 0.110 floor; now 0.14/0.135 |
+| AUD-018 | Low | **FIXED** | `dispose()` frees textures |
+| AUD-019 | Low | NOT A BUG | bounded pool; left as is |
+| AUD-020 | Low | ACCEPTED | fine for an offline game without purchases |
+| AUD-021 | Low | **PARTLY FIXED** | critical and high fixed (7 → 4); 4 moderate remain in build-only tools |
+| AUD-022 | Info | OK | no change needed |
+| AUD-023 | Low | ACCEPTED | keep `allowBackup` for players changing phones |
+| AUD-024, 025, 030, 033 | Info | OK | no change needed |
+| AUD-026, 027, 028, 029 | Low/Medium | ONGOING | release-process notes; v1.0.4 uses version code 5 |
+| AUD-031, 032 | Low | NEEDS DEVICE | back gesture and edge-to-edge |
+| DEV-01 … DEV-10 | — | NEEDS DEVICE | to run during closed testing |
 
 ---
 
