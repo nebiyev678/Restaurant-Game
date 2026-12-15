@@ -1618,6 +1618,33 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, [inGame]);
 
+  // In the Android app the system back button never reaches WebView history by itself;
+  // the App plugin (added in the Android CI build) forwards it here. Same back action as
+  // above; on the title screen the app goes to the background like other Android apps.
+  const inGameRef = useRef(inGame);
+  inGameRef.current = inGame;
+  useEffect(() => {
+    const cap = (window as unknown as { Capacitor?: CapacitorBridge }).Capacitor;
+    if (!cap?.isNativePlatform?.() || typeof cap.addListener !== 'function') return;
+    let handle: { remove?: () => unknown } | undefined;
+    try {
+      handle = cap.addListener('App', 'backButton', (_data: unknown, err?: unknown) => {
+        if (err) return;
+        if (inGameRef.current) handleBackRef.current();
+        else cap.nativePromise?.('App', 'minimizeApp')?.catch?.(() => {});
+      });
+    } catch {
+      /* App plugin missing: Android default back behaviour applies */
+    }
+    return () => {
+      try {
+        handle?.remove?.();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
+
   // Auto-pause when the app goes to the background (phone call, home button, app switch)
   useEffect(() => {
     const onVis = () => {
@@ -3603,3 +3630,10 @@ const LiveGuidePointer = memo(function LiveGuidePointer({ store }: { store: HudS
   if (!p || p.onScreen) return null;
   return <GuideEdgePointer x={p.x} y={p.y} angle={p.angle} />;
 });
+
+/** The part of the Capacitor native bridge (window.Capacitor) used for the Android back button. */
+interface CapacitorBridge {
+  isNativePlatform?: () => boolean;
+  addListener?: (plugin: string, event: string, cb: (data: unknown, err?: unknown) => void) => { remove?: () => unknown };
+  nativePromise?: (plugin: string, method: string, options?: object) => Promise<unknown>;
+}
