@@ -155,13 +155,13 @@ import {
   NextAction,
   NextActionKind,
 } from './game/types';
-import { RestaurantWorldEngine, type EngineCallbacks } from './game/worldEngine';
+import { RestaurantWorldEngine, WebGLUnavailableError, type EngineCallbacks } from './game/worldEngine';
 import { StartupErrorScreen } from './components/StartupError';
 import { HAPTIC, haptic, isTouchDevice, resolveQuality, setHapticsEnabled } from './game/mobile';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { createHudStore, shallowEqual, useHudSelector, type HudStore } from './ui/hudStore';
+import { STORAGE_KEY, backupSave, repairSaveTypes } from './game/saveStorage';
 
-const STORAGE_KEY = 'restaurant_empire_save_v1';
 
 /** Short money for the compact phone HUD: 850 → $850 · 1,574 → $1.57K · 12,400 → $12.4K · 2,300,000 → $2.3M */
 /** "$8.67K". With tight (the phone HUD pill), at most ~3 characters of number: $46K, $1.2M. */
@@ -217,9 +217,10 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { state: createInitialSaveState(), hasExisting: false };
     const parsed = JSON.parse(raw) as Partial<SaveState>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('save is not an object');
     const base = createInitialSaveState();
     return {
-      state: {
+      state: repairSaveTypes({
         ...base,
         ...parsed,
         // Older saves: the player becomes the mascot chef and gets the toque (once)
@@ -319,17 +320,12 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
         staff: Array.isArray(parsed.staff)
           ? parsed.staff.map((m) => ({ ...m, xp: typeof m.xp === 'number' ? m.xp : 0 }))
           : base.staff,
-      },
+      }, createInitialSaveState()),
       hasExisting: true,
     };
   } catch {
     // Never silently throw a career away: keep the unreadable save so it can be recovered
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) localStorage.setItem(`${STORAGE_KEY}_corrupt_${Date.now()}`, raw);
-    } catch {
-      /* storage unavailable */
-    }
+    backupSave();
     return { state: createInitialSaveState(), hasExisting: false };
   }
 }
@@ -493,6 +489,9 @@ export default function App() {
   const [bootGone, setBootGone] = useState(false);
   // The 3D engine couldn't start on this device: a help screen replaces the game
   const [graphicsFailed, setGraphicsFailed] = useState(false);
+  // Any other start-up error is re-thrown while rendering so the ErrorBoundary shows it
+  const [engineCrash, setEngineCrash] = useState<unknown>(null);
+  if (engineCrash) throw engineCrash;
 
   // Mount Three.js engine once in isolated container
   useEffect(() => {
@@ -692,7 +691,10 @@ export default function App() {
     } catch (err) {
       console.error('3D engine failed to start', err);
       mount.replaceChildren();
-      setGraphicsFailed(true);
+      // Only a phone without 3D graphics gets the "update WebView" help; a bug in the game shows the
+      // normal error screen (Restart / start a new game) instead of blaming the device
+      if (err instanceof WebGLUnavailableError) setGraphicsFailed(true);
+      else setEngineCrash(err);
       return;
     }
 

@@ -21,7 +21,7 @@ import {
 import type { ClothingItem } from './types';
 import { ChefRig, applyChefOutfit, chefCarryPoint, loadChefRig, triggerChefServe, triggerChefSurprise, updateChefRig } from './glbChef';
 import * as THREE from 'three';
-import { disposeObject } from './dispose';
+import { collectTextures, disposeObject, freeUnusedTextures } from './dispose';
 import { createShopBuilding, placeShopColliders } from './shopBuildings';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { sound } from './audio';
@@ -357,6 +357,14 @@ const CUSTOMER_NAMES = [
   'Theo',
 ];
 
+/** The phone couldn't start WebGL 2 (missing, blocked or out of GPU memory). */
+export class WebGLUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(`WebGL could not be started: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'WebGLUnavailableError';
+  }
+}
+
 export class RestaurantWorldEngine {
   private container: HTMLElement;
   private callbacks: EngineCallbacks;
@@ -375,6 +383,8 @@ export class RestaurantWorldEngine {
   private frameId = 0;
   private disposed = false;
   private contextLost = false;
+  /** Textures of parts taken down by syncDynamicWorld, freed once the new parts are in place. */
+  private retiredTextures = new Set<THREE.Texture>();
   private static readonly CHEF_SCALE = 1.0;
   private clock = new THREE.Clock();
   private paused = false;
@@ -1322,10 +1332,15 @@ export class RestaurantWorldEngine {
     this.camera = new THREE.PerspectiveCamera(this.fovForAspect(width / height), width / height, 0.5, 160);
     this.camera.position.set(10, 14, 14);
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: !this.isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    } catch (err) {
+      // Marked so the app can tell "no 3D graphics on this phone" apart from a bug in the game
+      throw new WebGLUnavailableError(err);
+    }
     this.renderer.setSize(width, height);
     // Per-material clip planes (used only by the short unlock sweep on locked machines)
     this.renderer.localClippingEnabled = true;
@@ -1566,6 +1581,7 @@ export class RestaurantWorldEngine {
     const chainKey = `${(save.ownedRestaurants ?? []).join(',')}|${save.activeCuisine ?? 'bistro'}`;
     if (force || this.lastChainKey !== chainKey) {
       this.lastChainKey = chainKey;
+      collectTextures(this.foodStreetGroup, this.retiredTextures);
       disposeObject(this.foodStreetGroup);
       this.foodStreetGroup = buildFoodStreetPlots(save.ownedRestaurants ?? [], getNextCuisine(save.activeCuisine ?? 'bistro'));
       this.scene.add(this.foodStreetGroup);
@@ -1591,6 +1607,7 @@ export class RestaurantWorldEngine {
     if (force || this.lastHouseId !== save.activeHouseId || this.lastFurnitureKey !== furnKey) {
       this.lastHouseId = save.activeHouseId;
       this.lastFurnitureKey = furnKey;
+      collectTextures(this.homeGroup, this.retiredTextures);
       while (this.homeGroup.children.length > 0) {
         disposeObject(this.homeGroup.children[0]);
       }
@@ -1610,6 +1627,7 @@ export class RestaurantWorldEngine {
     if (force || this.lastVehicleId !== save.activeVehicleId) {
       this.lastVehicleId = save.activeVehicleId;
       if (this.playerCarParts) {
+        collectTextures(this.playerCarParts.group, this.retiredTextures);
         disposeObject(this.playerCarParts.group);
         this.playerCarParts = null;
       }
@@ -1636,9 +1654,14 @@ export class RestaurantWorldEngine {
       this.resolveWorldCollision(this.playerPos, 0.32, true, false);
       this.playerParts.root.position.copy(this.playerPos);
     }
+
+    // 7. Free the GPU copies of textures the rebuilt parts no longer use
+    freeUnusedTextures(this.retiredTextures, this.scene);
   }
 
   private rebuildRestaurant(tier: 1 | 2 | 3 | 4 | 5, tableCount: number) {
+    collectTextures(this.restaurantGroup, this.retiredTextures);
+    collectTextures(this.tablesGroup, this.retiredTextures);
     while (this.restaurantGroup.children.length > 0) {
       disposeObject(this.restaurantGroup.children[0]);
     }

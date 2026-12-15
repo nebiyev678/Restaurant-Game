@@ -1,4 +1,27 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { STORAGE_KEY, backupSave } from '../game/saveStorage';
+
+const CRASH_COUNT_KEY = 'restaurant_empire_crashes';
+
+function crashCount(): number {
+  try {
+    return Number(sessionStorage.getItem(CRASH_COUNT_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Keeps a backup of the save, removes it and reloads into a new game. */
+function startFresh() {
+  backupSave();
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem(CRASH_COUNT_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+  window.location.reload();
+}
 
 /**
  * Full-screen message shown instead of a blank screen when the game can't run:
@@ -12,6 +35,9 @@ export const StartupErrorScreen: React.FC<{ kind: 'graphics' | 'crash' }> = ({ k
   }, []);
 
   const graphics = kind === 'graphics';
+  // Crashed again after Restart: the save itself may be the problem, so offer a way out
+  const [repeated] = useState(() => !graphics && crashCount() >= 1);
+  const [confirmFresh, setConfirmFresh] = useState(false);
   return (
     <div
       role="alert"
@@ -52,6 +78,19 @@ export const StartupErrorScreen: React.FC<{ kind: 'graphics' | 'crash' }> = ({ k
         >
           {graphics ? 'Try again' : 'Restart'}
         </button>
+        {repeated && (
+          <>
+            <p className="mt-5 text-xs text-slate-400 leading-relaxed">
+              Still not working? Start a new game. Your old save is kept as a backup on this device.
+            </p>
+            <button
+              onClick={() => (confirmFresh ? startFresh() : setConfirmFresh(true))}
+              className="mt-2 w-full rounded-xl border border-slate-500 bg-slate-800/70 active:scale-95 py-3 text-sm font-bold text-slate-100 cursor-pointer transition-transform"
+            >
+              {confirmFresh ? 'Tap again to start a new game' : 'Start a new game'}
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -67,6 +106,11 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   componentDidCatch(error: unknown) {
     console.error('Restaurant Empire crashed', error);
+    try {
+      sessionStorage.setItem(CRASH_COUNT_KEY, String(crashCount() + 1));
+    } catch {
+      /* storage unavailable */
+    }
   }
 
   render() {
