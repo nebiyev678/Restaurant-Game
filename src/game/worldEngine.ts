@@ -190,6 +190,12 @@ const _proj = new THREE.Vector3();
 const _rayMouse = new THREE.Vector2();
 const _steer2D = new THREE.Vector2();
 // Machine ring colours, parsed once instead of from a hex string every frame
+/** Direction from the shadow target to the sun (same light angle as before: +18, 28 high, +16). */
+const SUN_OFFSET = new THREE.Vector3(18, 28 - 1.1, 16);
+/** Right and up axes of the sun's shadow camera (it looks along -SUN_OFFSET with world up). */
+const SUN_AXIS_Z = SUN_OFFSET.clone().normalize();
+const SUN_AXIS_X = new THREE.Vector3(0, 1, 0).cross(SUN_AXIS_Z).normalize();
+const SUN_AXIS_Y = SUN_AXIS_Z.clone().cross(SUN_AXIS_X).normalize();
 const RING_READY = new THREE.Color('#facc15');
 const RING_ORDER = new THREE.Color('#22c55e');
 const RING_SPECIALTY = new THREE.Color('#ec4899');
@@ -1104,6 +1110,25 @@ export class RestaurantWorldEngine {
   }
 
   /** Soft pulsing ring under the next step's target once the tutorial is over. */
+  /**
+   * Keeps the sun's shadow area centred on the camera target, but moves it only in whole shadow-map texels.
+   * Sliding it by fractions of a texel every frame made the jagged shadow edges on walls, counters and
+   * machines crawl back and forth ("trembling"), most visibly on phones, whose shadow maps are coarser.
+   */
+  private followSunShadow() {
+    const shadow = this.sunLight.shadow;
+    const texel = (shadow.camera.right - shadow.camera.left) / shadow.mapSize.x;
+    const t = this.camTarget;
+    // Offsets of the target along the shadow camera's screen axes, snapped to the texel grid
+    const a = t.dot(SUN_AXIS_X), b = t.dot(SUN_AXIS_Y);
+    const da = Math.round(a / texel) * texel - a;
+    const db = Math.round(b / texel) * texel - b;
+    const target = this.sunLight.target.position;
+    target.copy(t).addScaledVector(SUN_AXIS_X, da).addScaledVector(SUN_AXIS_Y, db);
+    this.sunLight.position.copy(target).add(SUN_OFFSET);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
   private updateNextRing(dt: number) {
     this.nextAction = this.computeNextAction();
     const a = this.nextAction;
@@ -2101,6 +2126,11 @@ export class RestaurantWorldEngine {
           side: THREE.DoubleSide,
           transparent: true,
           opacity: 0.45,
+          // It lies only 3 mm above the cook's mat: without this it flickered against the mat on phone GPUs
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         })
       );
       ring.rotation.x = -Math.PI / 2;
@@ -4711,9 +4741,7 @@ export class RestaurantWorldEngine {
     this.updateCameraTransform(dt, this.inVehicle ? this.camDistance + 3.5 : this.camDistance, this.camPitch);
 
     // Move sun light shadow frustum with player
-    this.sunLight.position.set(this.camTarget.x + 18, 28, this.camTarget.z + 16);
-    this.sunLight.target.position.copy(this.camTarget);
-    this.sunLight.target.updateMatrixWorld();
+    this.followSunShadow();
 
     // 6. Sync HUD Snapshot at ~18Hz so React never stalls 60fps Three.js loop
     this.hudSyncTimer += dt;
