@@ -221,10 +221,9 @@ These are summarised from AUD-001, AUD-005, AUD-015, AUD-019. They are ordered b
 ## 9. Summary
 
 1. **Total issues discovered:** 33 audit items (AUD-001 to AUD-033) plus 10 device-test items (DEV-01 to DEV-10).
-   - **Actual defects or risks:** 23.
-   - **Informational or verified-OK:** AUD-022, 024, 025, 030, 033 (5 items).
-   - **Needs device:** AUD-031, AUD-032 (2 items).
-   - **Compliance notes:** AUD-026, 027, 028, 029, 023 (5 items, some overlapping the security section).
+   - **By severity:** 0 Critical, 2 High, 6 Medium, 20 Low, 5 Info.
+   - **Info items (checked and OK):** AUD-022, 024, 025, 030, 033.
+   - **Need a real device:** AUD-031, AUD-032.
 2. **Critical issues:** **0**
 3. **High-priority issues:** **2**
    - AUD-001: texture leak on rebuild.
@@ -237,7 +236,7 @@ These are summarised from AUD-001, AUD-005, AUD-015, AUD-019. They are ordered b
      - AUD-006: orientation.
      - AUD-027: privacy URL.
      - AUD-028: save origin stability.
-   - **Low: 19**
+   - **Low: 20**
      - AUD-007 to AUD-021, AUD-023, AUD-026, AUD-029, AUD-031, AUD-032. Some of these are notes rather than defects.
 5. **Modules successfully investigated:**
    - Save, load and autosave, plus corrupt-save handling (`App.tsx`).
