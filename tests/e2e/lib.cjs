@@ -97,6 +97,13 @@ async function botTick(page, { perfect = false } = {}) {
       const a = Math.random() * Math.PI * 2; e.setJoystick(Math.cos(a), Math.sin(a)); setTimeout(() => e.setJoystick(0, 0), 300);
       return 'walk';
     }
+    // Outside the restaurant (a newly opened restaurant starts the chef at the front door): walk in, as a player would
+    if (!e.inVehicle && !e.isInsideRestaurant(e.playerPos.x, e.playerPos.z)) {
+      const b = e.restaurantBounds; const vx = (b.minX + b.maxX) / 2 - e.playerPos.x; const vz = (b.minZ + b.maxZ) / 2 - e.playerPos.z;
+      const n = Math.hypot(vx, vz) || 1; const c = Math.cos(e.camAzimuth), s = Math.sin(e.camAzimuth);
+      e.setJoystick((vx * c - vz * s) / n, (vx * s + vz * c) / n); setTimeout(() => e.setJoystick(0, 0), 260);
+      return 'walk-in';
+    }
     // Press the action key only where a player would: next to a guest to serve or a table to clean
     const p = e.computeNearbyPrompt();
     if (p && ['serve_table', 'serve_takeaway', 'clean_table'].includes(p.actionType)) { e.triggerContextAction(); return 'act:' + p.actionType; }
