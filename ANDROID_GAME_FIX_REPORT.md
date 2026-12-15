@@ -249,7 +249,7 @@
 | `bun install --frozen-lockfile` (clean folder) | pass |
 | `bun run build` | pass. JS: `index` 690 KB (gzip 208 KB), `vendor-three` 707 KB (gzip 178 KB). `dist` 6.0 MB, 394 KB smaller. |
 | Signed AAB v1.0.3 (code 4) | built, signed, verified |
-| Signed AAB v1.0.4 (code 5) | see the summary below |
+| Signed AAB v1.0.4 (code 5) | built, signed, verified. 9.7 MB (v1.0.3: 10.1 MB). Permissions unchanged: INTERNET, VIBRATE. |
 
 ## Regression results (final build)
 
@@ -265,7 +265,7 @@
 | Normal cooking (tutorial flow) | pass |
 | Guide ring height | pass (0.135, above the floor) |
 | Broken-save notice | pass |
-| Text fits on screen at 360×780 | see the summary below |
+| Text fits on screen at 360×780 | 45/45 screens and menu tabs, 0 problems, 0 JS errors |
 
 ## Remaining risks
 
