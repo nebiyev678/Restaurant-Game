@@ -55,7 +55,8 @@ Details of every fix and test are in `ANDROID_GAME_FIX_REPORT.md`. The original 
 | AUD-023 | Low | ACCEPTED | keep `allowBackup` for players changing phones |
 | AUD-024, 025, 030, 033 | Info | OK | no change needed |
 | AUD-026, 027, 028, 029 | Low/Medium | ONGOING | release-process notes; v1.0.4 uses version code 5 |
-| AUD-031, 032 | Low | NEEDS DEVICE | back gesture and edge-to-edge |
+| AUD-031 | Medium | **FIXED in Phase 3, phone check pending** | the Android app had no back handler (back left the game); now routed through `@capacitor/app`. See `ANDROID_GAME_STRESS_TEST_REPORT.md` P3-BUG-01 |
+| AUD-032 | Low | NEEDS DEVICE | edge-to-edge |
 | DEV-01 … DEV-10 | — | NEEDS DEVICE | to run during closed testing |
 
 ---

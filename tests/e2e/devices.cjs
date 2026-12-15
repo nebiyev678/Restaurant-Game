@@ -2,7 +2,7 @@
 // This is NOT real-device testing: the GPU is software (SwiftShader) and the browser is desktop Chromium.
 const L = require('./lib.cjs');
 const { devices } = require('playwright');
-const { checker } = require('./checker.js');
+const { checker } = require('./checker.cjs');
 const fs = require('fs');
 const DIR = require('path').join(L.OUT, '');
 const PROFILES = [
