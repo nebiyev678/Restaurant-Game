@@ -612,13 +612,3 @@ const lastColliders = new Map<string, ApartmentBuild['colliders']>();
 export function starterApartmentColliders(w: number, d: number): ApartmentBuild['colliders'] {
   return lastColliders.get(`${w.toFixed(2)},${d.toFixed(2)}`) ?? createStarterApartment(w, d, 2.65).colliders;
 }
-
-/** Warm spots of light in the apartment (lamp positions), for glow sprites and a fill light. */
-export function starterApartmentLamps(w: number, d: number) {
-  const backZ = -d / 2 + 0.26;
-  return [
-    { x: -w / 2 + 1.4 + 1.18, y: FLOOR_Y + 0.78, z: backZ + 0.32 },
-    { x: w / 2 - 1.55 + 0.05, y: FLOOR_Y + 1.66, z: d / 2 - 1.1 + 0.02 },
-    { x: -w / 2 + 0.26 + 0.9, y: FLOOR_Y + 2.65 - 0.74, z: (0.25 + 2.55) / 2 },
-  ];
-}

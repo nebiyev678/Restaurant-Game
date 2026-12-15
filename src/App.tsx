@@ -212,7 +212,7 @@ function persistSave(state: SaveState): boolean {
   }
 }
 
-function loadSavedState(): { state: SaveState; hasExisting: boolean } {
+function loadSavedState(): { state: SaveState; hasExisting: boolean; wasReset?: boolean } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { state: createInitialSaveState(), hasExisting: false };
@@ -325,8 +325,8 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
     };
   } catch {
     // Never silently throw a career away: keep the unreadable save so it can be recovered
-    backupSave();
-    return { state: createInitialSaveState(), hasExisting: false };
+    const backedUp = backupSave();
+    return { state: createInitialSaveState(), hasExisting: false, wasReset: backedUp };
   }
 }
 
@@ -336,9 +336,13 @@ export default function App() {
   const [initialLoad] = useState(loadSavedState);
   const [save, setSave] = useState<SaveState>(initialLoad.state);
   const [hasSavedCareer, setHasSavedCareer] = useState<boolean>(initialLoad.hasExisting);
+  // A brand-new player who hasn't pressed Start yet has nothing to save: writing one from the title
+  // screen made "Continue" appear for a career that never began
+  const careerStartedRef = useRef<boolean>(initialLoad.hasExisting);
   const saveRef = useRef<SaveState>(save);
 
   const [screen, setScreen] = useState<GameScreen>('title');
+  if (screen !== 'title') careerStartedRef.current = true;
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('none');
   const [drawerSubTab, setDrawerSubTab] = useState<string | undefined>(undefined);
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -446,6 +450,14 @@ export default function App() {
       setToast((curr) => (curr?.title === title ? null : curr));
     }, 3400);
   }, []);
+
+  // The save on this phone couldn't be read and a new game began: say so once, instead of silently
+  const resetNoticeShownRef = useRef(false);
+  useEffect(() => {
+    if (screen !== 'playing' || !initialLoad.wasReset || resetNoticeShownRef.current) return;
+    resetNoticeShownRef.current = true;
+    showToast("Your old save couldn't be read", 'A new game started. A backup was kept.');
+  }, [screen, initialLoad.wasReset, showToast]);
 
   const pushPopup = useCallback(
     (text: string, color: FloatingPopup['color']) => {
@@ -1510,7 +1522,7 @@ export default function App() {
       setTodayKey((prev) => (prev === currentKey ? prev : currentKey));
 
       const s = saveRef.current;
-      persistSave(s);
+      if (careerStartedRef.current) persistSave(s);
       // Backgrounded time is paid out via the Welcome Back offline reward instead
       if (screen !== 'playing' || document.hidden) return;
 
@@ -1546,7 +1558,7 @@ export default function App() {
   // Android/PWA lifecycle: save when backgrounded, offer offline earnings on return
   useEffect(() => {
     const onHide = () => {
-      persistSave(saveRef.current);
+      if (careerStartedRef.current) persistSave(saveRef.current);
     };
     const onVisibility = () => {
       if (document.hidden) {

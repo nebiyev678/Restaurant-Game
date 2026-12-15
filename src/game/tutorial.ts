@@ -182,7 +182,3 @@ export const GUIDE_STEPS: GuideStep[] = [
     buttonLabel: 'Start playing',
   },
 ];
-
-export function isTutorialActive(guideStep: number): boolean {
-  return guideStep >= 0 && guideStep < GUIDE_STEPS.length;
-}

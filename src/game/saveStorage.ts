@@ -5,12 +5,14 @@ import { createEmptyLayout } from './decor';
 export const STORAGE_KEY = 'restaurant_empire_save_v1';
 
 /** Keeps a copy of the current save under a backup key, so a reset never throws a career away. */
-export function backupSave(): void {
+export function backupSave(): boolean {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) localStorage.setItem(`${STORAGE_KEY}_corrupt_${Date.now()}`, raw);
+    if (!raw) return false;
+    localStorage.setItem(`${STORAGE_KEY}_corrupt_${Date.now()}`, raw);
+    return true;
   } catch {
-    /* storage unavailable */
+    return false; // storage unavailable
   }
 }
 

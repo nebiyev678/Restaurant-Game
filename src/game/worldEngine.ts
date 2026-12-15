@@ -357,6 +357,12 @@ const CUSTOMER_NAMES = [
   'Theo',
 ];
 
+// The orange guide rings lie on the floor. Both restaurant floors are thin boxes whose top is at
+// y = 0.110 and the cook's mat in front of a machine tops out at 0.127; the rings used to sit at
+// 0.06 / 0.07, under the floor, so the "Next: cook…" ring never showed inside the restaurant.
+const GUIDE_RING_Y = 0.14;
+const NEXT_RING_Y = 0.135;
+
 /** The phone couldn't start WebGL 2 (missing, blocked or out of GPU memory). */
 export class WebGLUnavailableError extends Error {
   constructor(cause: unknown) {
@@ -386,7 +392,15 @@ export class RestaurantWorldEngine {
   /** Textures of parts taken down by syncDynamicWorld, freed once the new parts are in place. */
   private retiredTextures = new Set<THREE.Texture>();
   private static readonly CHEF_SCALE = 1.0;
-  private clock = new THREE.Clock();
+  /** Time of the previous frame (THREE.Clock is deprecated in this three.js version). */
+  private lastTickAt = performance.now();
+  /** Seconds since the previous call, like THREE.Clock.getDelta(). */
+  private takeDelta(): number {
+    const now = performance.now();
+    const dt = (now - this.lastTickAt) / 1000;
+    this.lastTickAt = now;
+    return dt;
+  }
   private paused = false;
   private titleMode = true;
 
@@ -979,9 +993,10 @@ export class RestaurantWorldEngine {
     this.scene.add(arrow);
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.85, 1.12, 40),
-      new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
     );
     ring.rotation.x = -Math.PI / 2;
+    ring.renderOrder = 2;
     ring.visible = false;
     this.scene.add(ring);
     this.guideArrow = arrow;
@@ -1027,7 +1042,7 @@ export class RestaurantWorldEngine {
     this.guideArrow!.rotation.y += dt * 1.6;
     const k = 0.5 + 0.5 * Math.sin(this.guideTime * 4.2);
     this.guideRing!.visible = true;
-    this.guideRing!.position.set(target.ringX ?? target.x, 0.06, target.ringZ ?? target.z);
+    this.guideRing!.position.set(target.ringX ?? target.x, GUIDE_RING_Y, target.ringZ ?? target.z);
     this.guideRing!.scale.setScalar(0.9 + k * 0.25);
     (this.guideRing!.material as THREE.MeshBasicMaterial).opacity = 0.45 + k * 0.45;
     (this.guidePos ??= new THREE.Vector3()).set(target.x, target.y, target.z);
@@ -1150,7 +1165,7 @@ export class RestaurantWorldEngine {
     if (!this.nextRing) {
       this.nextRing = new THREE.Mesh(
         new THREE.RingGeometry(0.62, 0.8, 36),
-        new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false })
+        new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
       );
       this.nextRing.rotation.x = -Math.PI / 2;
       this.nextRing.renderOrder = 2;
@@ -1159,7 +1174,7 @@ export class RestaurantWorldEngine {
     this.guideTime += dt;
     const k = 0.5 + 0.5 * Math.sin(this.guideTime * 3.6);
     this.nextRing.visible = true;
-    this.nextRing.position.set(a!.ringX ?? a!.x, 0.07, a!.ringZ ?? a!.z);
+    this.nextRing.position.set(a!.ringX ?? a!.x, NEXT_RING_Y, a!.ringZ ?? a!.z);
     this.nextRing.scale.setScalar(0.92 + k * 0.16);
     (this.nextRing.material as THREE.MeshBasicMaterial).opacity = 0.35 + k * 0.4;
   }
@@ -4143,7 +4158,6 @@ export class RestaurantWorldEngine {
   private buildKitchenInterior(minX: number, minZ: number, maxZ: number, lampColor: string) {
     const wallX = minX + 0.28; // inner face of the left wall
     const backZ = minZ + 0.28; // inner face of the back wall
-    const floorY = 0.1;
     const pantryZ = 6.27;
     const backCounterX = minX + 4.25;
 
@@ -4603,7 +4617,7 @@ export class RestaurantWorldEngine {
     const tick = () => {
       if (this.disposed) return;
       if (this.contextLost || (typeof document !== 'undefined' && document.hidden)) {
-        this.clock.getDelta();
+        this.takeDelta();
         this.frameId = requestAnimationFrame(tick);
         return;
       }
@@ -4616,7 +4630,7 @@ export class RestaurantWorldEngine {
         }
         this.lastFrameAt = now;
       }
-      const rawDt = this.clock.getDelta();
+      const rawDt = this.takeDelta();
       const dt = Math.min(rawDt, 0.05);
       this.trackFrameRate(rawDt);
 
@@ -6586,6 +6600,9 @@ export class RestaurantWorldEngine {
     this.scene.environment = null;
     this.sunLight.shadow.map?.dispose();
     this.sunLight.shadow.map = null;
+    const textures = new Set<THREE.Texture>();
+    collectTextures(this.scene, textures);
+    textures.forEach((t) => t.dispose());
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;
