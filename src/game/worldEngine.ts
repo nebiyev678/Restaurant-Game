@@ -4871,6 +4871,13 @@ export class RestaurantWorldEngine {
         }
         m.opacity = see ? fade : 1;
         m.depthWrite = fade > 0.6;
+        // Counters, machines and shelves stand flush against these walls, so a see-through wall lies in
+        // exactly the same plane as their backs. Phone GPUs then flip between the two pixel by pixel as
+        // the camera turns (the "trembling" fryer, grill and counter). Pushing the faded wall a hair
+        // farther in depth lets the solid object win every time. Plain GL state: no shader rebuild.
+        m.polygonOffset = see;
+        m.polygonOffsetFactor = see ? 2 : 0;
+        m.polygonOffsetUnits = see ? 4 : 0;
       }
     };
     apply(this.backWallMats, this.backWallFade);
