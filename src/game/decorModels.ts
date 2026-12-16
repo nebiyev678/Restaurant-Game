@@ -651,7 +651,7 @@ function frame(w: number, h: number, wood: THREE.Material, picture: THREE.Materi
   const back = new THREE.Mesh(new THREE.BoxGeometry(w, h, depth), wood);
   back.position.z = depth / 2;
   const pic = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.12, h - 0.12), picture);
-  pic.position.z = depth + 0.002;
+  pic.position.z = depth + 0.006;
   g.add(back, pic);
   return g;
 }
@@ -733,7 +733,7 @@ function stationClock(): THREE.Group {
   rim.rotation.x = Math.PI / 2;
   rim.position.z = 0.06;
   const disc = new THREE.Mesh(new THREE.CircleGeometry(0.25, 32), face);
-  disc.position.z = 0.101;
+  disc.position.z = 0.106;
   const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.06), mat('#1f2a2e', 0.4, 0.5));
   bracket.position.set(0, 0.32, 0.03);
   g.add(rim, disc, bracket);
@@ -825,9 +825,9 @@ function plateDisplay(): THREE.Group {
     plate.rotation.x = Math.PI / 2;
     plate.position.set(x, y, 0.02);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 0.72, 0.012, 6, 24), mat(colors[i], 0.4));
-    ring.position.set(x, y, 0.035);
+    ring.position.set(x, y, 0.039);
     const dot = new THREE.Mesh(new THREE.CircleGeometry(r * 0.3, 12), mat(colors[(i + 2) % colors.length], 0.4));
-    dot.position.set(x, y, 0.034);
+    dot.position.set(x, y, 0.037);
     g.add(plate, ring, dot);
   });
   return g;
@@ -872,7 +872,7 @@ function goldMirror(): THREE.Group {
     new THREE.MeshStandardMaterial({ color: '#dceef3', roughness: 0.08, metalness: 0.55, emissive: '#9fb9c2', emissiveIntensity: 0.25 })
   );
   glass.scale.set(1, 1.22, 1);
-  glass.position.z = 0.052;
+  glass.position.z = 0.058;
   g.add(outer, glass);
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;

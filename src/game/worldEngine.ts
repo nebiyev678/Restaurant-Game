@@ -555,9 +555,10 @@ export class RestaurantWorldEngine {
   private lastStationsKey = '';
   /** Called right after every rendered frame (HUD uses it to keep 3D-anchored icons glued on). */
   private frameListener: (() => void) | null = null;
-  // Tall back (-z) and left (-x) walls fade out when the camera swings behind them
-  private backWallMats: THREE.MeshStandardMaterial[] = [];
-  private leftWallMats: THREE.MeshStandardMaterial[] = [];
+  // Tall back (-z) and left (-x) walls fade out when the camera swings behind them.
+  // Layer 2 = walls, Layer 1 = trim/base/backsplash, Layer 0 = wall-mounted furniture (prevents coplanar Z-fighting on mobile).
+  private backWallMats: { mat: THREE.MeshStandardMaterial; layer: 0 | 1 | 2 }[] = [];
+  private leftWallMats: { mat: THREE.MeshStandardMaterial; layer: 0 | 1 | 2 }[] = [];
   private backWallFade = 1;
   private leftWallFade = 1;
   private stationPulseTime = 0;
@@ -700,7 +701,7 @@ export class RestaurantWorldEngine {
     this.renderer.shadowMap.type = preset.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.sunLight.castShadow = shadows;
     // Coarser shadow maps need a little more offset to avoid blotchy "shadow acne" on walls
-    this.sunLight.shadow.normalBias = preset.shadowMapSize >= 2048 ? 0.02 : preset.shadowMapSize >= 1024 ? 0.035 : 0.05;
+    this.sunLight.shadow.normalBias = preset.shadowMapSize >= 2048 ? 0.02 : preset.shadowMapSize >= 1024 ? 0.045 : 0.06;
     if (this.sunLight.shadow.mapSize.x !== preset.shadowMapSize) {
       this.sunLight.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
       this.sunLight.shadow.map?.dispose();
@@ -1143,12 +1144,17 @@ export class RestaurantWorldEngine {
     const shadow = this.sunLight.shadow;
     const texel = (shadow.camera.right - shadow.camera.left) / shadow.mapSize.x;
     const t = this.camTarget;
-    // Offsets of the target along the shadow camera's screen axes, snapped to the texel grid
-    const a = t.dot(SUN_AXIS_X), b = t.dot(SUN_AXIS_Y);
+    // Offsets of the target along all 3 shadow camera axes, snapped to texel grid to prevent depth-bias acne drift
+    const a = t.dot(SUN_AXIS_X), b = t.dot(SUN_AXIS_Y), c = t.dot(SUN_AXIS_Z);
     const da = Math.round(a / texel) * texel - a;
     const db = Math.round(b / texel) * texel - b;
+    const dc = Math.round(c / texel) * texel - c;
     const target = this.sunLight.target.position;
-    target.copy(t).addScaledVector(SUN_AXIS_X, da).addScaledVector(SUN_AXIS_Y, db);
+    target
+      .copy(t)
+      .addScaledVector(SUN_AXIS_X, da)
+      .addScaledVector(SUN_AXIS_Y, db)
+      .addScaledVector(SUN_AXIS_Z, dc);
     this.sunLight.position.copy(target).add(SUN_OFFSET);
     this.sunLight.target.updateMatrixWorld();
   }
@@ -1831,8 +1837,23 @@ export class RestaurantWorldEngine {
       base: darkBaseMat.clone(),
       subway: leftSubwayMat,
     };
-    this.backWallMats = Object.values(backSet);
-    this.leftWallMats = Object.values(leftSet);
+    this.backWallMats = [
+      { mat: backSet.wall, layer: 2 },
+      { mat: backSet.trim, layer: 1 },
+      { mat: backSet.base, layer: 1 },
+      { mat: backSet.subway, layer: 1 },
+    ];
+    this.leftWallMats = [
+      { mat: leftSet.wall, layer: 2 },
+      { mat: leftSet.trim, layer: 1 },
+      { mat: leftSet.base, layer: 1 },
+      { mat: leftSet.subway, layer: 1 },
+    ];
+    for (const entry of [...this.backWallMats, ...this.leftWallMats]) {
+      entry.mat.polygonOffset = true;
+      entry.mat.polygonOffsetFactor = entry.layer === 2 ? 2 : 1;
+      entry.mat.polygonOffsetUnits = entry.layer === 2 ? 4 : 2;
+    }
     this.backWallFade = 1;
     this.leftWallFade = 1;
 
@@ -1845,11 +1866,11 @@ export class RestaurantWorldEngine {
     // Top Caramel-Wood Cap & Baseboard Trim on Back Wall
     const backCap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.14, 0.38), backSet.trim);
     backCap.position.set(centerX, 2.98, minZ + 0.14);
-    const backBase = new THREE.Mesh(new THREE.BoxGeometry(w - 0.1, 0.24, 0.06), backSet.base);
-    backBase.position.set(centerX, 0.2, minZ + 0.3);
+    const backBase = new THREE.Mesh(new THREE.BoxGeometry(w - 0.56, 0.24, 0.06), backSet.base);
+    backBase.position.set(centerX, 0.2, minZ + 0.305);
     // White subway-tile kitchen backsplash cleanly bounded between corner and divider pilasters
-    const backBacksplash = new THREE.Mesh(new THREE.BoxGeometry(5.2, KITCHEN_TILE_H, 0.04), backSet.subway);
-    backBacksplash.position.set(minX + 2.88, 0.32 + KITCHEN_TILE_H / 2, minZ + 0.3);
+    const backBacksplash = new THREE.Mesh(new THREE.BoxGeometry(5.12, KITCHEN_TILE_H, 0.04), backSet.subway);
+    backBacksplash.position.set(minX + 2.91, 0.326 + KITCHEN_TILE_H / 2, minZ + 0.305);
     backBacksplash.receiveShadow = true;
     this.restaurantGroup.add(backCap, backBase, backBacksplash);
 
@@ -1861,21 +1882,22 @@ export class RestaurantWorldEngine {
       maxZ: minZ + 0.34,
     });
 
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.95, d), leftSet.wall);
-    leftWall.position.set(minX + 0.14, 1.48, 0);
+    // Left wall starts just after backWall (z = minZ + 0.28) so corner faces never overlap
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.95, d - 0.28), leftSet.wall);
+    leftWall.position.set(minX + 0.14, 1.48, 0.14);
     leftWall.castShadow = true;
     leftWall.receiveShadow = true;
     this.restaurantGroup.add(leftWall);
 
-    const leftCap = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.14, d + 0.12), leftSet.trim);
-    leftCap.position.set(minX + 0.14, 2.98, 0);
-    const leftBase = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, d - 0.1), leftSet.base);
-    leftBase.position.set(minX + 0.3, 0.2, 0);
-    const leftTileStartZ = minZ + 0.28;
+    const leftCap = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.14, d - 0.22), leftSet.trim);
+    leftCap.position.set(minX + 0.14, 2.98, 0.17);
+    const leftBase = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, d - 0.56), leftSet.base);
+    leftBase.position.set(minX + 0.305, 0.2, 0);
+    const leftTileStartZ = minZ + 0.34;
     const leftTileEndZ = maxZ - 0.28;
     const leftTileSpan = leftTileEndZ - leftTileStartZ;
     const leftBacksplash = new THREE.Mesh(new THREE.BoxGeometry(0.04, KITCHEN_TILE_H, leftTileSpan), leftSet.subway);
-    leftBacksplash.position.set(minX + 0.3, 0.32 + KITCHEN_TILE_H / 2, (leftTileStartZ + leftTileEndZ) / 2);
+    leftBacksplash.position.set(minX + 0.305, 0.326 + KITCHEN_TILE_H / 2, (leftTileStartZ + leftTileEndZ) / 2);
     leftBacksplash.receiveShadow = true;
     this.restaurantGroup.add(leftCap, leftBase, leftBacksplash);
 
@@ -2280,7 +2302,7 @@ export class RestaurantWorldEngine {
     });
 
     const menuBoard = createMenuBoardMesh();
-    menuBoard.position.set(centerX + 3.8, 1.88, minZ + 0.36);
+    menuBoard.position.set(centerX + 3.8, 1.88, minZ + 0.365);
     this.restaurantGroup.add(menuBoard);
 
     // Dining room furniture and decorations come from the saved layout (design mode)
@@ -2288,7 +2310,7 @@ export class RestaurantWorldEngine {
     this.diningRect = { minX: kitchenEndX + 0.25, maxX: maxX - 0.3, minZ: minZ + 0.36, maxZ: maxZ - 0.3 };
     this.entrancePoint = { x: maxX - 0.9, z: 0 };
     // Wall pieces hang on the dining part of the back wall, around the menu board and drink bar
-    this.wallZ = minZ + 0.28;
+    this.wallZ = minZ + 0.292;
     this.wallSpan = { minX: kitchenEndX + 0.25, maxX: maxX - 0.35 };
     this.wallFixed = [
       { minX: centerX + 3.8 - 1.32, maxX: centerX + 3.8 + 1.32, minY: 0.9, maxY: 2.86 },
@@ -4155,8 +4177,9 @@ export class RestaurantWorldEngine {
   } | null = null;
 
   private buildKitchenInterior(minX: number, minZ: number, maxZ: number, lampColor: string) {
-    const wallX = minX + 0.28; // inner face of the left wall
-    const backZ = minZ + 0.28; // inner face of the back wall
+    // 7 mm in front of the subway backsplash (0.325) so furniture backs never intersect the wall plane
+    const wallX = minX + 0.332;
+    const backZ = minZ + 0.332;
     const pantryZ = 6.27;
     const backCounterX = minX + 4.25;
 
@@ -4183,7 +4206,7 @@ export class RestaurantWorldEngine {
       halo.position.set(sp.x + fx, sp.y - 0.04, sp.z + fz);
       const pool = createLightPool(lampColor, 0.75, 0.16, this.cozyGlows);
       pool.rotation.set(0, sp.rotY, 0);
-      pool.position.set(sp.x + Math.sin(sp.rotY) * 0.02, sp.y - 0.25, sp.z + Math.cos(sp.rotY) * 0.02);
+      pool.position.set(sp.x + Math.sin(sp.rotY) * 0.025, sp.y - 0.25, sp.z + Math.cos(sp.rotY) * 0.025);
       this.restaurantGroup.add(halo, pool);
     }
 
@@ -4193,8 +4216,8 @@ export class RestaurantWorldEngine {
     }
     const k = this.kitchenMeshCache;
     this.restaurantGroup.add(k.lower, k.left.group, k.back.group);
-    this.leftWallMats.push(...k.left.materials);
-    this.backWallMats.push(...k.back.materials);
+    this.leftWallMats.push(...k.left.materials.map((mat) => ({ mat, layer: 0 as const })));
+    this.backWallMats.push(...k.back.materials.map((mat) => ({ mat, layer: 0 as const })));
   }
 
   /** The kitchen furniture, baked into a few meshes (geometry kept alive for reuse across rebuilds). */
@@ -4205,8 +4228,8 @@ export class RestaurantWorldEngine {
     lampSpots: { x: number; y: number; z: number; rotY: number }[]
   ) {
     void maxZ;
-    const wallX = minX + 0.28;
-    const backZ = minZ + 0.28;
+    const wallX = minX + 0.332;
+    const backZ = minZ + 0.332;
     const floorY = 0.1;
     const onLeft = (o: THREE.Object3D, z: number, y = floorY, out = 0) => {
       o.rotation.y = Math.PI / 2;
@@ -4600,16 +4623,29 @@ export class RestaurantWorldEngine {
   private lastRafAt = 0;
   private vsyncMs = 1000 / 60;
   private vsyncSamples: number[] = [];
+  private slowRefreshStreak = 0;
 
   /** Learns the screen's refresh interval (60/90/120/144 Hz...) from the gaps between animation frames. */
   private measureVsync(ts: number) {
     const gap = ts - this.lastRafAt;
     this.lastRafAt = ts;
     if (!(gap > 3 && gap < 40)) return;
+    // If Samsung S21 LTPO drops from 120 Hz to 60 Hz mid-session, adapt quickly instead of waiting 24 samples
+    if (this.vsyncMs < 12 && gap >= 14.5 && gap <= 19.5) {
+      if (++this.slowRefreshStreak >= 6) {
+        this.vsyncMs = 1000 / 60;
+        this.slowRefreshStreak = 0;
+        this.vsyncSamples = [];
+      }
+    } else {
+      this.slowRefreshStreak = 0;
+    }
     this.vsyncSamples.push(gap);
     if (this.vsyncSamples.length < 24) return;
     const sorted = this.vsyncSamples.sort((a, b) => a - b);
-    this.vsyncMs = sorted[sorted.length >> 2]; // lower quartile: ignores frames the phone was late for
+    const q = sorted[sorted.length >> 2]; // lower quartile: ignores frames the phone was late for
+    const candidates = [1000 / 144, 1000 / 120, 1000 / 90, 1000 / 60, 1000 / 48];
+    this.vsyncMs = candidates.reduce((best, c) => (Math.abs(c - q) < Math.abs(best - q) ? c : best), candidates[0]);
     this.vsyncSamples = [];
   }
 
@@ -4799,6 +4835,9 @@ export class RestaurantWorldEngine {
     this.camTarget.x = THREE.MathUtils.damp(this.camTarget.x, focus.x, 7.5, dt);
     this.camTarget.y = THREE.MathUtils.damp(this.camTarget.y, 1.1, 7.5, dt);
     this.camTarget.z = THREE.MathUtils.damp(this.camTarget.z, focus.z, 7.5, dt);
+    if (Math.abs(this.camTarget.x - focus.x) < 0.0015) this.camTarget.x = focus.x;
+    if (Math.abs(this.camTarget.y - 1.1) < 0.0015) this.camTarget.y = 1.1;
+    if (Math.abs(this.camTarget.z - focus.z) < 0.0015) this.camTarget.z = focus.z;
     this.updateCameraTransform(dt, this.inVehicle ? this.camDistance + 3.5 : this.camDistance, this.camPitch);
 
     // Move sun light shadow frustum with player
@@ -4860,9 +4899,9 @@ export class RestaurantWorldEngine {
     const leftTarget = cam.x < b.minX + 0.6 ? 0.14 : 1;
     this.backWallFade = THREE.MathUtils.damp(this.backWallFade, backTarget, 9, dt);
     this.leftWallFade = THREE.MathUtils.damp(this.leftWallFade, leftTarget, 9, dt);
-    const apply = (mats: THREE.MeshStandardMaterial[], fade: number) => {
+    const apply = (mats: { mat: THREE.MeshStandardMaterial; layer: 0 | 1 | 2 }[], fade: number) => {
       const see = fade < 0.98;
-      for (const m of mats) {
+      for (const { mat: m, layer } of mats) {
         // needsUpdate is required: three.js bakes an OPAQUE define (alpha forced to 1) into the shader
         // from 'transparent', so the program must be rebuilt when the wall starts or stops fading
         if (m.transparent !== see) {
@@ -4871,13 +4910,12 @@ export class RestaurantWorldEngine {
         }
         m.opacity = see ? fade : 1;
         m.depthWrite = fade > 0.6;
-        // Counters, machines and shelves stand flush against these walls, so a see-through wall lies in
-        // exactly the same plane as their backs. Phone GPUs then flip between the two pixel by pixel as
-        // the camera turns (the "trembling" fryer, grill and counter). Pushing the faded wall a hair
-        // farther in depth lets the solid object win every time. Plain GL state: no shader rebuild.
-        m.polygonOffset = see;
-        m.polygonOffsetFactor = see ? 2 : 0;
-        m.polygonOffsetUnits = see ? 4 : 0;
+        // Layered polygonOffset keeps walls (layer 2) behind trim/backsplash (layer 1) behind furniture (layer 0),
+        // both when opaque and when fading, preventing mobile 16-bit depth Z-fighting.
+        const factor = see ? (layer === 2 ? 4 : layer === 1 ? 2 : 1) : layer;
+        m.polygonOffset = factor > 0;
+        m.polygonOffsetFactor = factor;
+        m.polygonOffsetUnits = factor * 2;
       }
     };
     apply(this.backWallMats, this.backWallFade);
@@ -4894,6 +4932,9 @@ export class RestaurantWorldEngine {
     this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredX, 10, dt);
     this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, desiredY, 10, dt);
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredZ, 10, dt);
+    if (Math.abs(this.camera.position.x - desiredX) < 0.0015) this.camera.position.x = desiredX;
+    if (Math.abs(this.camera.position.y - desiredY) < 0.0015) this.camera.position.y = desiredY;
+    if (Math.abs(this.camera.position.z - desiredZ) < 0.0015) this.camera.position.z = desiredZ;
     this.camera.lookAt(this.camTarget);
     this.updateWallFade(dt);
   }

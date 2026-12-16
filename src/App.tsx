@@ -811,10 +811,16 @@ export default function App() {
           })
         : null;
     const offsets = new Map<string, number>();
+    const wasStacked = new Set<string>();
+    const prevTransforms = new WeakMap<HTMLElement, string>();
+    const prevStems = new WeakMap<HTMLElement, string>();
     let frame = 0;
     const GAP = 3;
+    const HYS = 5;
     engine.setFrameListener(() => {
       frame++;
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const snap = (v: number) => Math.round(v * dpr) / dpr;
       const signs: SignItem[] = [];
       bubbleEls.current.forEach((el, id) => {
         const a = bubbleAnchors.current.get(id);
@@ -833,33 +839,57 @@ export default function App() {
           signs.push({ el, id, x: p.x, y: p.y, w: sz.w, h: sz.h, prio: Number(prio) });
           return;
         }
-        el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        const tx = `translate3d(${snap(p.x)}px, ${snap(p.y)}px, 0) translate(-50%, -100%)`;
+        if (prevTransforms.get(el) !== tx) {
+          prevTransforms.set(el, tx);
+          el.style.transform = tx;
+        }
       });
       if (!signs.length) return;
-      // Most important first (ready food, waiting orders, the machine you stand at); ties: nearer the bottom
-      signs.sort((a, b) => b.prio - a.prio || b.y - a.y);
+      // Most important first (ready food, waiting orders, the machine you stand at);
+      // quantize Y and tie-break by id so adjacent signs don't swap stack order on micro-drift.
+      signs.sort((a, b) => b.prio - a.prio || Math.round(b.y / 4) - Math.round(a.y / 4) || a.id.localeCompare(b.id));
       const placed: { l: number; r: number; t: number; b: number }[] = [];
       for (const s of signs) {
         const l = s.x - s.w / 2;
         const r = s.x + s.w / 2;
+        const pad = wasStacked.has(s.id) ? GAP + HYS : GAP;
         let b = s.y;
+        let stacked = false;
         for (let k = 0; k < 8; k++) {
           const t = b - s.h;
-          const hit = placed.find((q) => l < q.r + GAP && r > q.l - GAP && t < q.b + GAP && b > q.t - GAP);
+          const hit = placed.find((q) => l < q.r + pad && r > q.l - pad && t < q.b + pad && b > q.t - pad);
           if (!hit) break;
+          stacked = true;
           b = hit.t - GAP;
         }
+        if (stacked) wasStacked.add(s.id);
+        else wasStacked.delete(s.id);
         const target = b - s.y;
         const prev = offsets.get(s.id) ?? target;
-        const off = Math.abs(target - prev) < 0.5 ? target : prev + (target - prev) * 0.3;
+        const off = Math.abs(target - prev) < 0.75 ? target : prev + (target - prev) * 0.35;
         offsets.set(s.id, off);
         // Reserve the settled spot so neighbours don't chase a moving target
         placed.push({ l, r, t: s.y + target - s.h, b: s.y + target });
-        s.el.style.transform = `translate3d(${s.x.toFixed(1)}px, ${(s.y + off).toFixed(1)}px, 0) translate(-50%, -100%)`;
-        s.el.style.setProperty('--stem', `${Math.max(0, -off).toFixed(0)}px`);
+        const tx = `translate3d(${snap(s.x)}px, ${snap(s.y + off)}px, 0) translate(-50%, -100%)`;
+        if (prevTransforms.get(s.el) !== tx) {
+          prevTransforms.set(s.el, tx);
+          s.el.style.transform = tx;
+        }
+        const stem = `${Math.round(Math.max(0, -off))}px`;
+        if (prevStems.get(s.el) !== stem) {
+          prevStems.set(s.el, stem);
+          s.el.style.setProperty('--stem', stem);
+        }
       }
       if (frame % 120 === 0) {
-        for (const id of offsets.keys()) if (!bubbleEls.current.has(id)) offsets.delete(id), sizes.delete(id);
+        for (const id of offsets.keys()) {
+          if (!bubbleEls.current.has(id)) {
+            offsets.delete(id);
+            sizes.delete(id);
+            wasStacked.delete(id);
+          }
+        }
       }
     });
     return () => {
