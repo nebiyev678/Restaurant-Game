@@ -210,35 +210,6 @@ export function createCuttingBoard(): THREE.Group {
   return g;
 }
 
-/** Wall shelf with three crates of vegetables (faces +z). */
-export function createVeggieCrateShelf(woodColor: string): THREE.Group {
-  const g = new THREE.Group();
-  const wood = new THREE.MeshStandardMaterial({ color: woodColor, roughness: 0.7 });
-  const plank = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.05, 0.36), wood);
-  g.add(plank);
-  for (const x of [-0.7, 0.7]) {
-    const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.3), wood);
-    bracket.position.set(x, -0.12, -0.02);
-    g.add(bracket);
-  }
-  const crateMat = new THREE.MeshStandardMaterial({ color: '#c58b4e', roughness: 0.8 });
-  const produce: [string, number][] = [['#dc2626', 0.07], ['#65a30d', 0.08], ['#f97316', 0.065]];
-  produce.forEach(([color, r], i) => {
-    const x = -0.5 + i * 0.5;
-    const crate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.28), crateMat);
-    crate.position.set(x, 0.105, 0);
-    crate.castShadow = true;
-    g.add(crate);
-    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.45 });
-    for (let k = 0; k < 6; k++) {
-      const v = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat);
-      v.position.set(x - 0.13 + (k % 3) * 0.13, 0.2 + Math.floor(k / 3) * 0.03, -0.05 + Math.floor(k / 3) * 0.1);
-      g.add(v);
-    }
-  });
-  return g;
-}
-
 // ---------------------------------------------------------------------------
 // Expansion props
 // ---------------------------------------------------------------------------

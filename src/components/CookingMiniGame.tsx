@@ -69,6 +69,20 @@ export const CookingMiniGame: React.FC<CookingMiniGameProps> = ({
   const sweetStart = 50 - sweetWidth / 2;
   const sweetEnd = 50 + sweetWidth / 2;
 
+  // The cook the player already timed. If the window is closed during the short flash, the dish is
+  // started right away instead of 450 ms later, when it could close a window the player opened next.
+  const pendingFinishRef = useRef<{ timer: number; finish: () => void } | null>(null);
+  useEffect(
+    () => () => {
+      const pending = pendingFinishRef.current;
+      if (!pending) return;
+      pendingFinishRef.current = null;
+      window.clearTimeout(pending.timer);
+      pending.finish();
+    },
+    [],
+  );
+
   useEffect(() => {
     if (stepIndex !== 1 || isEmptySpecialty || !canAfford) {
       cancelAnimationFrame(animRef.current);
@@ -115,7 +129,8 @@ export const CookingMiniGame: React.FC<CookingMiniGameProps> = ({
       setTimingResult(inSweet ? 'perfect' : 'good');
       setStepIndex(2);
       // Dish goes straight into the chef's hands after a short "Perfect!" flash
-      window.setTimeout(() => onComplete(selectedRecipe, bonus, actualCost), 450);
+      const finish = () => onComplete(selectedRecipe, bonus, actualCost);
+      pendingFinishRef.current = { timer: window.setTimeout(() => { pendingFinishRef.current = null; finish(); }, 450), finish };
     }
     // Step 2 is only the short "Perfect!" flash: the dish is already on its way (sent once above).
     // Calling onComplete again here started a second cook on a busy machine and showed "… is busy".

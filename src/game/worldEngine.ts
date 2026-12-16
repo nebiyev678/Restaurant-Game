@@ -21,7 +21,7 @@ import {
 import type { ClothingItem } from './types';
 import { ChefRig, applyChefOutfit, chefCarryPoint, loadChefRig, triggerChefServe, triggerChefSurprise, updateChefRig } from './glbChef';
 import * as THREE from 'three';
-import { disposeObject } from './dispose';
+import { collectTextures, disposeObject, freeUnusedTextures } from './dispose';
 import { createShopBuilding, placeShopColliders } from './shopBuildings';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { sound } from './audio';
@@ -190,6 +190,12 @@ const _proj = new THREE.Vector3();
 const _rayMouse = new THREE.Vector2();
 const _steer2D = new THREE.Vector2();
 // Machine ring colours, parsed once instead of from a hex string every frame
+/** Direction from the shadow target to the sun (same light angle as before: +18, 28 high, +16). */
+const SUN_OFFSET = new THREE.Vector3(18, 28 - 1.1, 16);
+/** Right and up axes of the sun's shadow camera (it looks along -SUN_OFFSET with world up). */
+const SUN_AXIS_Z = SUN_OFFSET.clone().normalize();
+const SUN_AXIS_X = new THREE.Vector3(0, 1, 0).cross(SUN_AXIS_Z).normalize();
+const SUN_AXIS_Y = SUN_AXIS_Z.clone().cross(SUN_AXIS_X).normalize();
 const RING_READY = new THREE.Color('#facc15');
 const RING_ORDER = new THREE.Color('#22c55e');
 const RING_SPECIALTY = new THREE.Color('#ec4899');
@@ -351,6 +357,20 @@ const CUSTOMER_NAMES = [
   'Theo',
 ];
 
+// The orange guide rings lie on the floor. Both restaurant floors are thin boxes whose top is at
+// y = 0.110 and the cook's mat in front of a machine tops out at 0.127; the rings used to sit at
+// 0.06 / 0.07, under the floor, so the "Next: cook…" ring never showed inside the restaurant.
+const GUIDE_RING_Y = 0.14;
+const NEXT_RING_Y = 0.135;
+
+/** The phone couldn't start WebGL 2 (missing, blocked or out of GPU memory). */
+export class WebGLUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(`WebGL could not be started: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'WebGLUnavailableError';
+  }
+}
+
 export class RestaurantWorldEngine {
   private container: HTMLElement;
   private callbacks: EngineCallbacks;
@@ -369,8 +389,17 @@ export class RestaurantWorldEngine {
   private frameId = 0;
   private disposed = false;
   private contextLost = false;
+  /** Textures of parts taken down by syncDynamicWorld, freed once the new parts are in place. */
+  private retiredTextures = new Set<THREE.Texture>();
   private static readonly CHEF_SCALE = 1.0;
-  private clock = new THREE.Clock();
+  /** Time of the previous frame (THREE.Clock is deprecated in this three.js version). */
+  private lastTickAt = performance.now();
+  /** Seconds since the previous call, like THREE.Clock.getDelta(). `now` is the frame's vsync time when known. */
+  private takeDelta(now = performance.now()): number {
+    const dt = (now - this.lastTickAt) / 1000;
+    this.lastTickAt = now;
+    return dt;
+  }
   private paused = false;
   private titleMode = true;
 
@@ -963,9 +992,10 @@ export class RestaurantWorldEngine {
     this.scene.add(arrow);
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.85, 1.12, 40),
-      new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
     );
     ring.rotation.x = -Math.PI / 2;
+    ring.renderOrder = 2;
     ring.visible = false;
     this.scene.add(ring);
     this.guideArrow = arrow;
@@ -1011,7 +1041,7 @@ export class RestaurantWorldEngine {
     this.guideArrow!.rotation.y += dt * 1.6;
     const k = 0.5 + 0.5 * Math.sin(this.guideTime * 4.2);
     this.guideRing!.visible = true;
-    this.guideRing!.position.set(target.ringX ?? target.x, 0.06, target.ringZ ?? target.z);
+    this.guideRing!.position.set(target.ringX ?? target.x, GUIDE_RING_Y, target.ringZ ?? target.z);
     this.guideRing!.scale.setScalar(0.9 + k * 0.25);
     (this.guideRing!.material as THREE.MeshBasicMaterial).opacity = 0.45 + k * 0.45;
     (this.guidePos ??= new THREE.Vector3()).set(target.x, target.y, target.z);
@@ -1104,6 +1134,25 @@ export class RestaurantWorldEngine {
   }
 
   /** Soft pulsing ring under the next step's target once the tutorial is over. */
+  /**
+   * Keeps the sun's shadow area centred on the camera target, but moves it only in whole shadow-map texels.
+   * Sliding it by fractions of a texel every frame made the jagged shadow edges on walls, counters and
+   * machines crawl back and forth ("trembling"), most visibly on phones, whose shadow maps are coarser.
+   */
+  private followSunShadow() {
+    const shadow = this.sunLight.shadow;
+    const texel = (shadow.camera.right - shadow.camera.left) / shadow.mapSize.x;
+    const t = this.camTarget;
+    // Offsets of the target along the shadow camera's screen axes, snapped to the texel grid
+    const a = t.dot(SUN_AXIS_X), b = t.dot(SUN_AXIS_Y);
+    const da = Math.round(a / texel) * texel - a;
+    const db = Math.round(b / texel) * texel - b;
+    const target = this.sunLight.target.position;
+    target.copy(t).addScaledVector(SUN_AXIS_X, da).addScaledVector(SUN_AXIS_Y, db);
+    this.sunLight.position.copy(target).add(SUN_OFFSET);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
   private updateNextRing(dt: number) {
     this.nextAction = this.computeNextAction();
     const a = this.nextAction;
@@ -1115,7 +1164,7 @@ export class RestaurantWorldEngine {
     if (!this.nextRing) {
       this.nextRing = new THREE.Mesh(
         new THREE.RingGeometry(0.62, 0.8, 36),
-        new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false })
+        new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
       );
       this.nextRing.rotation.x = -Math.PI / 2;
       this.nextRing.renderOrder = 2;
@@ -1124,7 +1173,7 @@ export class RestaurantWorldEngine {
     this.guideTime += dt;
     const k = 0.5 + 0.5 * Math.sin(this.guideTime * 3.6);
     this.nextRing.visible = true;
-    this.nextRing.position.set(a!.ringX ?? a!.x, 0.07, a!.ringZ ?? a!.z);
+    this.nextRing.position.set(a!.ringX ?? a!.x, NEXT_RING_Y, a!.ringZ ?? a!.z);
     this.nextRing.scale.setScalar(0.92 + k * 0.16);
     (this.nextRing.material as THREE.MeshBasicMaterial).opacity = 0.35 + k * 0.4;
   }
@@ -1297,10 +1346,15 @@ export class RestaurantWorldEngine {
     this.camera = new THREE.PerspectiveCamera(this.fovForAspect(width / height), width / height, 0.5, 160);
     this.camera.position.set(10, 14, 14);
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: !this.isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    } catch (err) {
+      // Marked so the app can tell "no 3D graphics on this phone" apart from a bug in the game
+      throw new WebGLUnavailableError(err);
+    }
     this.renderer.setSize(width, height);
     // Per-material clip planes (used only by the short unlock sweep on locked machines)
     this.renderer.localClippingEnabled = true;
@@ -1541,6 +1595,7 @@ export class RestaurantWorldEngine {
     const chainKey = `${(save.ownedRestaurants ?? []).join(',')}|${save.activeCuisine ?? 'bistro'}`;
     if (force || this.lastChainKey !== chainKey) {
       this.lastChainKey = chainKey;
+      collectTextures(this.foodStreetGroup, this.retiredTextures);
       disposeObject(this.foodStreetGroup);
       this.foodStreetGroup = buildFoodStreetPlots(save.ownedRestaurants ?? [], getNextCuisine(save.activeCuisine ?? 'bistro'));
       this.scene.add(this.foodStreetGroup);
@@ -1566,6 +1621,7 @@ export class RestaurantWorldEngine {
     if (force || this.lastHouseId !== save.activeHouseId || this.lastFurnitureKey !== furnKey) {
       this.lastHouseId = save.activeHouseId;
       this.lastFurnitureKey = furnKey;
+      collectTextures(this.homeGroup, this.retiredTextures);
       while (this.homeGroup.children.length > 0) {
         disposeObject(this.homeGroup.children[0]);
       }
@@ -1585,6 +1641,7 @@ export class RestaurantWorldEngine {
     if (force || this.lastVehicleId !== save.activeVehicleId) {
       this.lastVehicleId = save.activeVehicleId;
       if (this.playerCarParts) {
+        collectTextures(this.playerCarParts.group, this.retiredTextures);
         disposeObject(this.playerCarParts.group);
         this.playerCarParts = null;
       }
@@ -1611,9 +1668,14 @@ export class RestaurantWorldEngine {
       this.resolveWorldCollision(this.playerPos, 0.32, true, false);
       this.playerParts.root.position.copy(this.playerPos);
     }
+
+    // 7. Free the GPU copies of textures the rebuilt parts no longer use
+    freeUnusedTextures(this.retiredTextures, this.scene);
   }
 
   private rebuildRestaurant(tier: 1 | 2 | 3 | 4 | 5, tableCount: number) {
+    collectTextures(this.restaurantGroup, this.retiredTextures);
+    collectTextures(this.tablesGroup, this.retiredTextures);
     while (this.restaurantGroup.children.length > 0) {
       disposeObject(this.restaurantGroup.children[0]);
     }
@@ -2101,6 +2163,11 @@ export class RestaurantWorldEngine {
           side: THREE.DoubleSide,
           transparent: true,
           opacity: 0.45,
+          // It lies only 3 mm above the cook's mat: without this it flickered against the mat on phone GPUs
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         })
       );
       ring.rotation.x = -Math.PI / 2;
@@ -4090,7 +4157,6 @@ export class RestaurantWorldEngine {
   private buildKitchenInterior(minX: number, minZ: number, maxZ: number, lampColor: string) {
     const wallX = minX + 0.28; // inner face of the left wall
     const backZ = minZ + 0.28; // inner face of the back wall
-    const floorY = 0.1;
     const pantryZ = 6.27;
     const backCounterX = minX + 4.25;
 
@@ -4530,6 +4596,22 @@ export class RestaurantWorldEngine {
   private maxFps = 60;
   private batterySaver = false;
   private lastFrameAt = 0;
+  /** Previous requestAnimationFrame time and the screen's refresh interval measured from it (ms). */
+  private lastRafAt = 0;
+  private vsyncMs = 1000 / 60;
+  private vsyncSamples: number[] = [];
+
+  /** Learns the screen's refresh interval (60/90/120/144 Hz...) from the gaps between animation frames. */
+  private measureVsync(ts: number) {
+    const gap = ts - this.lastRafAt;
+    this.lastRafAt = ts;
+    if (!(gap > 3 && gap < 40)) return;
+    this.vsyncSamples.push(gap);
+    if (this.vsyncSamples.length < 24) return;
+    const sorted = this.vsyncSamples.sort((a, b) => a - b);
+    this.vsyncMs = sorted[sorted.length >> 2]; // lower quartile: ignores frames the phone was late for
+    this.vsyncSamples = [];
+  }
 
   /** Battery Saver: 30 FPS, no post-processing and a lower resolution cap. */
   public setBatterySaver(on: boolean) {
@@ -4547,24 +4629,33 @@ export class RestaurantWorldEngine {
   }
 
   private startLoop() {
-    const tick = () => {
+    // `ts` is the animation frame's time, aligned to the screen refresh. Timing frames by it (not by when
+    // this code happens to run) keeps motion even. With the old timing, 90/120 Hz phones (Galaxy S21) got an
+    // uneven mix of 2- and 3-refresh frames and slightly wrong frame times, so the scene trembled as the
+    // camera followed the chef.
+    const tick = (ts?: number) => {
       if (this.disposed) return;
+      const now = ts ?? performance.now();
+      if (ts !== undefined) this.measureVsync(ts);
       if (this.contextLost || (typeof document !== 'undefined' && document.hidden)) {
-        this.clock.getDelta();
+        this.takeDelta(now);
+        this.lastFrameAt = 0;
         this.frameId = requestAnimationFrame(tick);
         return;
       }
       if (!this.isSoftwareGl) {
-        const now = performance.now();
-        // 2 ms of slack so a 60 Hz screen never skips frames at a 60 FPS cap
-        if (now - this.lastFrameAt < this.frameBudgetMs() - 2) {
+        // Draw on every n-th screen refresh, n fixed for the FPS cap (120 Hz at a 60 cap: every 2nd),
+        // so every frame stays on screen for the same time. Half a refresh of slack absorbs timing noise.
+        const v = this.vsyncMs;
+        const n = Math.max(1, Math.round(this.frameBudgetMs() / v));
+        if (this.lastFrameAt && now - this.lastFrameAt < n * v - v / 2) {
           this.frameId = requestAnimationFrame(tick);
           return;
         }
         this.lastFrameAt = now;
       }
-      const rawDt = this.clock.getDelta();
-      const dt = Math.min(rawDt, 0.05);
+      const rawDt = this.takeDelta(now);
+      const dt = Math.min(Math.max(rawDt, 0), 0.05);
       this.trackFrameRate(rawDt);
 
       this.updateSimulation(dt);
@@ -4711,9 +4802,7 @@ export class RestaurantWorldEngine {
     this.updateCameraTransform(dt, this.inVehicle ? this.camDistance + 3.5 : this.camDistance, this.camPitch);
 
     // Move sun light shadow frustum with player
-    this.sunLight.position.set(this.camTarget.x + 18, 28, this.camTarget.z + 16);
-    this.sunLight.target.position.copy(this.camTarget);
-    this.sunLight.target.updateMatrixWorld();
+    this.followSunShadow();
 
     // 6. Sync HUD Snapshot at ~18Hz so React never stalls 60fps Three.js loop
     this.hudSyncTimer += dt;
@@ -4782,6 +4871,13 @@ export class RestaurantWorldEngine {
         }
         m.opacity = see ? fade : 1;
         m.depthWrite = fade > 0.6;
+        // Counters, machines and shelves stand flush against these walls, so a see-through wall lies in
+        // exactly the same plane as their backs. Phone GPUs then flip between the two pixel by pixel as
+        // the camera turns (the "trembling" fryer, grill and counter). Pushing the faded wall a hair
+        // farther in depth lets the solid object win every time. Plain GL state: no shader rebuild.
+        m.polygonOffset = see;
+        m.polygonOffsetFactor = see ? 2 : 0;
+        m.polygonOffsetUnits = see ? 4 : 0;
       }
     };
     apply(this.backWallMats, this.backWallFade);
@@ -6535,6 +6631,9 @@ export class RestaurantWorldEngine {
     this.scene.environment = null;
     this.sunLight.shadow.map?.dispose();
     this.sunLight.shadow.map = null;
+    const textures = new Set<THREE.Texture>();
+    collectTextures(this.scene, textures);
+    textures.forEach((t) => t.dispose());
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;

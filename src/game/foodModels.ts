@@ -83,7 +83,6 @@ const DISHES: Partial<Record<RecipeId, Part[]>> = {
 
 const templates = new Map<FoodFile, THREE.Object3D>();
 let loadPromise: Promise<void> | null = null;
-let loaded = false;
 
 function assetBase(): string {
   try {
@@ -125,14 +124,8 @@ export function loadFoodModels(): Promise<void> {
           /* missing file: that dish keeps its simple model */
         })
     )
-  ).then(() => {
-    loaded = true;
-  });
+  ).then(() => undefined);
   return loadPromise;
-}
-
-export function foodModelsLoaded(): boolean {
-  return loaded;
 }
 
 /** True when this dish is drawn with the detailed food models. */

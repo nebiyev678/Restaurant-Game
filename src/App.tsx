@@ -155,13 +155,13 @@ import {
   NextAction,
   NextActionKind,
 } from './game/types';
-import { RestaurantWorldEngine, type EngineCallbacks } from './game/worldEngine';
+import { RestaurantWorldEngine, WebGLUnavailableError, type EngineCallbacks } from './game/worldEngine';
 import { StartupErrorScreen } from './components/StartupError';
 import { HAPTIC, haptic, isTouchDevice, resolveQuality, setHapticsEnabled } from './game/mobile';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { createHudStore, shallowEqual, useHudSelector, type HudStore } from './ui/hudStore';
+import { STORAGE_KEY, backupSave, repairSaveTypes } from './game/saveStorage';
 
-const STORAGE_KEY = 'restaurant_empire_save_v1';
 
 /** Short money for the compact phone HUD: 850 → $850 · 1,574 → $1.57K · 12,400 → $12.4K · 2,300,000 → $2.3M */
 /** "$8.67K". With tight (the phone HUD pill), at most ~3 characters of number: $46K, $1.2M. */
@@ -212,14 +212,15 @@ function persistSave(state: SaveState): boolean {
   }
 }
 
-function loadSavedState(): { state: SaveState; hasExisting: boolean } {
+function loadSavedState(): { state: SaveState; hasExisting: boolean; wasReset?: boolean } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { state: createInitialSaveState(), hasExisting: false };
     const parsed = JSON.parse(raw) as Partial<SaveState>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('save is not an object');
     const base = createInitialSaveState();
     return {
-      state: {
+      state: repairSaveTypes({
         ...base,
         ...parsed,
         // Older saves: the player becomes the mascot chef and gets the toque (once)
@@ -319,18 +320,13 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean } {
         staff: Array.isArray(parsed.staff)
           ? parsed.staff.map((m) => ({ ...m, xp: typeof m.xp === 'number' ? m.xp : 0 }))
           : base.staff,
-      },
+      }, createInitialSaveState()),
       hasExisting: true,
     };
   } catch {
     // Never silently throw a career away: keep the unreadable save so it can be recovered
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) localStorage.setItem(`${STORAGE_KEY}_corrupt_${Date.now()}`, raw);
-    } catch {
-      /* storage unavailable */
-    }
-    return { state: createInitialSaveState(), hasExisting: false };
+    const backedUp = backupSave();
+    return { state: createInitialSaveState(), hasExisting: false, wasReset: backedUp };
   }
 }
 
@@ -340,9 +336,13 @@ export default function App() {
   const [initialLoad] = useState(loadSavedState);
   const [save, setSave] = useState<SaveState>(initialLoad.state);
   const [hasSavedCareer, setHasSavedCareer] = useState<boolean>(initialLoad.hasExisting);
+  // A brand-new player who hasn't pressed Start yet has nothing to save: writing one from the title
+  // screen made "Continue" appear for a career that never began
+  const careerStartedRef = useRef<boolean>(initialLoad.hasExisting);
   const saveRef = useRef<SaveState>(save);
 
   const [screen, setScreen] = useState<GameScreen>('title');
+  if (screen !== 'title') careerStartedRef.current = true;
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('none');
   const [drawerSubTab, setDrawerSubTab] = useState<string | undefined>(undefined);
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -451,6 +451,14 @@ export default function App() {
     }, 3400);
   }, []);
 
+  // The save on this phone couldn't be read and a new game began: say so once, instead of silently
+  const resetNoticeShownRef = useRef(false);
+  useEffect(() => {
+    if (screen !== 'playing' || !initialLoad.wasReset || resetNoticeShownRef.current) return;
+    resetNoticeShownRef.current = true;
+    showToast("Your old save couldn't be read", 'A new game started. A backup was kept.');
+  }, [screen, initialLoad.wasReset, showToast]);
+
   const pushPopup = useCallback(
     (text: string, color: FloatingPopup['color']) => {
       const id = `pop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -493,6 +501,9 @@ export default function App() {
   const [bootGone, setBootGone] = useState(false);
   // The 3D engine couldn't start on this device: a help screen replaces the game
   const [graphicsFailed, setGraphicsFailed] = useState(false);
+  // Any other start-up error is re-thrown while rendering so the ErrorBoundary shows it
+  const [engineCrash, setEngineCrash] = useState<unknown>(null);
+  if (engineCrash) throw engineCrash;
 
   // Mount Three.js engine once in isolated container
   useEffect(() => {
@@ -692,7 +703,10 @@ export default function App() {
     } catch (err) {
       console.error('3D engine failed to start', err);
       mount.replaceChildren();
-      setGraphicsFailed(true);
+      // Only a phone without 3D graphics gets the "update WebView" help; a bug in the game shows the
+      // normal error screen (Restart / start a new game) instead of blaming the device
+      if (err instanceof WebGLUnavailableError) setGraphicsFailed(true);
+      else setEngineCrash(err);
       return;
     }
 
@@ -1508,7 +1522,7 @@ export default function App() {
       setTodayKey((prev) => (prev === currentKey ? prev : currentKey));
 
       const s = saveRef.current;
-      persistSave(s);
+      if (careerStartedRef.current) persistSave(s);
       // Backgrounded time is paid out via the Welcome Back offline reward instead
       if (screen !== 'playing' || document.hidden) return;
 
@@ -1544,7 +1558,7 @@ export default function App() {
   // Android/PWA lifecycle: save when backgrounded, offer offline earnings on return
   useEffect(() => {
     const onHide = () => {
-      persistSave(saveRef.current);
+      if (careerStartedRef.current) persistSave(saveRef.current);
     };
     const onVisibility = () => {
       if (document.hidden) {
@@ -1603,6 +1617,33 @@ export default function App() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [inGame]);
+
+  // In the Android app the system back button never reaches WebView history by itself;
+  // the App plugin (added in the Android CI build) forwards it here. Same back action as
+  // above; on the title screen the app goes to the background like other Android apps.
+  const inGameRef = useRef(inGame);
+  inGameRef.current = inGame;
+  useEffect(() => {
+    const cap = (window as unknown as { Capacitor?: CapacitorBridge }).Capacitor;
+    if (!cap?.isNativePlatform?.() || typeof cap.addListener !== 'function') return;
+    let handle: { remove?: () => unknown } | undefined;
+    try {
+      handle = cap.addListener('App', 'backButton', (_data: unknown, err?: unknown) => {
+        if (err) return;
+        if (inGameRef.current) handleBackRef.current();
+        else cap.nativePromise?.('App', 'minimizeApp')?.catch?.(() => {});
+      });
+    } catch {
+      /* App plugin missing: Android default back behaviour applies */
+    }
+    return () => {
+      try {
+        handle?.remove?.();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
 
   // Auto-pause when the app goes to the background (phone call, home button, app switch)
   useEffect(() => {
@@ -3589,3 +3630,10 @@ const LiveGuidePointer = memo(function LiveGuidePointer({ store }: { store: HudS
   if (!p || p.onScreen) return null;
   return <GuideEdgePointer x={p.x} y={p.y} angle={p.angle} />;
 });
+
+/** The part of the Capacitor native bridge (window.Capacitor) used for the Android back button. */
+interface CapacitorBridge {
+  isNativePlatform?: () => boolean;
+  addListener?: (plugin: string, event: string, cb: (data: unknown, err?: unknown) => void) => { remove?: () => unknown };
+  nativePromise?: (plugin: string, method: string, options?: object) => Promise<unknown>;
+}

@@ -161,11 +161,51 @@ class SoundManager {
 
   constructor() {
     if (typeof document !== 'undefined') {
+      // In the background the whole audio engine sleeps: the music timer stops and the AudioContext is
+      // suspended. Before, only the music volume went to 0 while the engine and its timer kept running,
+      // which cost battery for as long as the game sat in the background.
       document.addEventListener('visibilitychange', () => {
         if (!this.ctx || !this.musicGain) return;
-        const target = document.hidden || this.muted || this.musicMuted || !this.musicActive ? 0 : 0.24;
-        this.musicGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
+        if (document.hidden) {
+          this.musicGain.gain.setValueAtTime(0, this.ctx.currentTime);
+          this.stopScheduler();
+          this.ctx.suspend().catch(() => {});
+        } else {
+          this.wake();
+        }
       });
+      // A phone call or another app taking the audio can leave the context paused while the game is on
+      // screen; the next tap brings the sound (and the music) back.
+      document.addEventListener(
+        'pointerdown',
+        () => {
+          if (this.ctx && this.ctx.state !== 'running' && !document.hidden) this.wake();
+        },
+        { passive: true },
+      );
+    }
+  }
+
+  /** Resumes the audio engine and, if music was playing, its timer. */
+  private wake() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const restart = () => {
+      if (document.hidden) return;
+      this.syncGainLevels();
+      if (this.musicActive && this.schedulerId === null) {
+        this.nextStepTime = ctx.currentTime + 0.08;
+        this.schedulerId = window.setInterval(() => this.scheduleMusicStep(), 120);
+      }
+    };
+    if (ctx.state === 'running') restart();
+    else ctx.resume().then(restart, () => {});
+  }
+
+  private stopScheduler() {
+    if (this.schedulerId !== null) {
+      window.clearInterval(this.schedulerId);
+      this.schedulerId = null;
     }
   }
 
@@ -246,10 +286,7 @@ class SoundManager {
   public stopMusic() {
     this.musicActive = false;
     this.syncGainLevels();
-    if (this.schedulerId !== null) {
-      window.clearInterval(this.schedulerId);
-      this.schedulerId = null;
-    }
+    this.stopScheduler();
   }
 
   private scheduleMusicStep() {

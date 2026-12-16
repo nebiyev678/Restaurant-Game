@@ -77,4 +77,4 @@ First test release of Restaurant Empire. Thank you for testing! Please report an
 | Privacy policy | https://nebiyev678.github.io/Restaurant-Game/privacy.html |
 | App icon | `store-assets/play-store-icon-512.png` |
 | Feature graphic | `store-assets/feature-graphic-1024x500.png` |
-| Phone screenshots | `store-assets/screenshots/01-title.png` … `07-wardrobe.png` |
+| Phone screenshots | `store-assets/screenshots/01-title.png` … `08-car-dealership.png` |

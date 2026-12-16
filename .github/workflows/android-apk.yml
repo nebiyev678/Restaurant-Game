@@ -50,7 +50,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Add Capacitor (Android wrapper)
-        run: bun add @capacitor/core@^8 @capacitor/android@^8 @capacitor/cli@^8 @capacitor/assets
+        run: bun add @capacitor/core@^8 @capacitor/android@^8 @capacitor/cli@^8 @capacitor/app@^8 @capacitor/assets
 
       - name: Build the game
         # Test APK only: keeps the hidden tester panel (tap the credits 7 times in Settings).

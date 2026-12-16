@@ -13,3 +13,4 @@ coverage/
 *.p12
 keystore.properties
 UPLOAD-KEY*.txt
+tests/e2e/out/
