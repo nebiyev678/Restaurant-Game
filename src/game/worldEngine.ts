@@ -394,9 +394,8 @@ export class RestaurantWorldEngine {
   private static readonly CHEF_SCALE = 1.0;
   /** Time of the previous frame (THREE.Clock is deprecated in this three.js version). */
   private lastTickAt = performance.now();
-  /** Seconds since the previous call, like THREE.Clock.getDelta(). */
-  private takeDelta(): number {
-    const now = performance.now();
+  /** Seconds since the previous call, like THREE.Clock.getDelta(). `now` is the frame's vsync time when known. */
+  private takeDelta(now = performance.now()): number {
     const dt = (now - this.lastTickAt) / 1000;
     this.lastTickAt = now;
     return dt;
@@ -4597,6 +4596,22 @@ export class RestaurantWorldEngine {
   private maxFps = 60;
   private batterySaver = false;
   private lastFrameAt = 0;
+  /** Previous requestAnimationFrame time and the screen's refresh interval measured from it (ms). */
+  private lastRafAt = 0;
+  private vsyncMs = 1000 / 60;
+  private vsyncSamples: number[] = [];
+
+  /** Learns the screen's refresh interval (60/90/120/144 Hz...) from the gaps between animation frames. */
+  private measureVsync(ts: number) {
+    const gap = ts - this.lastRafAt;
+    this.lastRafAt = ts;
+    if (!(gap > 3 && gap < 40)) return;
+    this.vsyncSamples.push(gap);
+    if (this.vsyncSamples.length < 24) return;
+    const sorted = this.vsyncSamples.sort((a, b) => a - b);
+    this.vsyncMs = sorted[sorted.length >> 2]; // lower quartile: ignores frames the phone was late for
+    this.vsyncSamples = [];
+  }
 
   /** Battery Saver: 30 FPS, no post-processing and a lower resolution cap. */
   public setBatterySaver(on: boolean) {
@@ -4614,24 +4629,33 @@ export class RestaurantWorldEngine {
   }
 
   private startLoop() {
-    const tick = () => {
+    // `ts` is the animation frame's time, aligned to the screen refresh. Timing frames by it (not by when
+    // this code happens to run) keeps motion even. With the old timing, 90/120 Hz phones (Galaxy S21) got an
+    // uneven mix of 2- and 3-refresh frames and slightly wrong frame times, so the scene trembled as the
+    // camera followed the chef.
+    const tick = (ts?: number) => {
       if (this.disposed) return;
+      const now = ts ?? performance.now();
+      if (ts !== undefined) this.measureVsync(ts);
       if (this.contextLost || (typeof document !== 'undefined' && document.hidden)) {
-        this.takeDelta();
+        this.takeDelta(now);
+        this.lastFrameAt = 0;
         this.frameId = requestAnimationFrame(tick);
         return;
       }
       if (!this.isSoftwareGl) {
-        const now = performance.now();
-        // 2 ms of slack so a 60 Hz screen never skips frames at a 60 FPS cap
-        if (now - this.lastFrameAt < this.frameBudgetMs() - 2) {
+        // Draw on every n-th screen refresh, n fixed for the FPS cap (120 Hz at a 60 cap: every 2nd),
+        // so every frame stays on screen for the same time. Half a refresh of slack absorbs timing noise.
+        const v = this.vsyncMs;
+        const n = Math.max(1, Math.round(this.frameBudgetMs() / v));
+        if (this.lastFrameAt && now - this.lastFrameAt < n * v - v / 2) {
           this.frameId = requestAnimationFrame(tick);
           return;
         }
         this.lastFrameAt = now;
       }
-      const rawDt = this.takeDelta();
-      const dt = Math.min(rawDt, 0.05);
+      const rawDt = this.takeDelta(now);
+      const dt = Math.min(Math.max(rawDt, 0), 0.05);
       this.trackFrameRate(rawDt);
 
       this.updateSimulation(dt);
