@@ -7,6 +7,7 @@ import { createChunkyStation } from './chunkyStations';
 import { createStarterApartment } from './apartmentDecor';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TextureCache } from './dispose';
 import {
   CafeThemeDef,
   ClothingItem,
@@ -105,10 +106,7 @@ function mixHex(hexA: string, hexB: string, t: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
-const diningFloorTexCache = new Map<
-  string,
-  { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }
->();
+const diningFloorTexCache = new TextureCache<{ map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }>(2);
 
 export function createPrettyDiningFloorTextures(
   theme: CafeThemeDef,
@@ -474,15 +472,12 @@ export function createPrettyDiningFloorTextures(
   const map = new THREE.CanvasTexture(mapCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = maxAnisotropy;
-  map.userData.keepAlive = true;
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.anisotropy = maxAnisotropy;
-  bumpMap.userData.keepAlive = true;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.anisotropy = maxAnisotropy;
-  roughnessMap.userData.keepAlive = true;
 
   const out = { map, bumpMap, roughnessMap };
   diningFloorTexCache.set(key, out);

@@ -4793,8 +4793,10 @@ export class RestaurantWorldEngine {
         this.forceSinglePassTransparents();
       }
       if (this.isTouch && this.renderer.shadowMap.enabled && !this.paused && !this.titleMode) {
+        // At most ~30 shadow refreshes a second: every 2nd frame at 60 FPS, every frame at 30 FPS.
+        // (20 a second made the shadows of walking characters visibly step behind them.)
         this.shadowUpdateTimer += dt;
-        if (this.shadowUpdateTimer >= 0.05) {
+        if (this.shadowUpdateTimer >= 0.03) {
           this.shadowUpdateTimer = 0;
           this.renderer.shadowMap.needsUpdate = true;
         }

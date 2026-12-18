@@ -14,6 +14,7 @@ import {
   TableStyle,
 } from './models';
 import type { CafeThemeDef } from './types';
+import { TextureCache } from './dispose';
 
 // ---------------------------------------------------------------------------
 // 3D models for the design-mode catalog, in the same warm, chunky style as the
@@ -1359,7 +1360,7 @@ function paintFloorTile(id: FloorId, size: number): HTMLCanvasElement {
   return c;
 }
 
-const decorFloorTexCache = new Map<string, THREE.CanvasTexture>();
+const decorFloorTexCache = new TextureCache<THREE.CanvasTexture>(2);
 
 /** Floor texture covering a `w` × `d` metre room. */
 export function createDecorFloorTexture(id: FloorId, w: number, d: number, maxAniso = 4): THREE.CanvasTexture {
@@ -1372,7 +1373,6 @@ export function createDecorFloorTexture(id: FloorId, w: number, d: number, maxAn
   t.repeat.set(w * (id === 'herringbone' ? 1.1 : 0.85), d * (id === 'herringbone' ? 1.1 : 0.85));
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = maxAniso;
-  t.userData.keepAlive = true;
   decorFloorTexCache.set(key, t);
   return t;
 }
@@ -1468,7 +1468,8 @@ function paintWallTile(id: WallId, size: number): HTMLCanvasElement {
   return c;
 }
 
-const decorWallTexCache = new Map<string, THREE.CanvasTexture>();
+// Back and left walls each use one per room, so keep two rooms' worth
+const decorWallTexCache = new TextureCache<THREE.CanvasTexture>(4);
 
 /** Wallpaper for a wall `w` metres long and `h` tall. */
 export function createDecorWallTexture(id: WallId, w: number, h: number): THREE.CanvasTexture {
@@ -1479,7 +1480,6 @@ export function createDecorWallTexture(id: WallId, w: number, h: number): THREE.
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(w / 1.2, h / 1.2);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.userData.keepAlive = true;
   decorWallTexCache.set(key, t);
   return t;
 }

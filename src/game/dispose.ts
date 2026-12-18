@@ -56,3 +56,42 @@ export function freeUnusedTextures(retired: Set<THREE.Texture>, scene: THREE.Obj
   }
   retired.clear();
 }
+
+/**
+ * Small most-recently-used cache for painted textures that rebuilds reuse (floors, tiles, wallpaper).
+ * Cached textures are marked keepAlive so rebuilds don't free them; once more than `limit` entries
+ * exist, the least recently used one (no longer part of the current room) is freed for real,
+ * so trying many styles and room sizes can't pile up GPU memory.
+ */
+export class TextureCache<V extends THREE.Texture | Record<string, THREE.Texture>> {
+  private entries = new Map<string, V>();
+  constructor(private readonly limit: number) {}
+
+  private static texturesOf(v: THREE.Texture | Record<string, THREE.Texture>): THREE.Texture[] {
+    return (v as THREE.Texture).isTexture ? [v as THREE.Texture] : Object.values(v as Record<string, THREE.Texture>);
+  }
+
+  get(key: string): V | undefined {
+    const v = this.entries.get(key);
+    if (v) {
+      // Re-insert so it counts as most recently used
+      this.entries.delete(key);
+      this.entries.set(key, v);
+    }
+    return v;
+  }
+
+  set(key: string, v: V) {
+    for (const t of TextureCache.texturesOf(v)) t.userData.keepAlive = true;
+    this.entries.set(key, v);
+    while (this.entries.size > this.limit) {
+      const oldestKey = this.entries.keys().next().value as string;
+      const old = this.entries.get(oldestKey)!;
+      this.entries.delete(oldestKey);
+      for (const t of TextureCache.texturesOf(old)) {
+        t.userData.keepAlive = false;
+        t.dispose();
+      }
+    }
+  }
+}
