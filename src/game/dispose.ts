@@ -52,7 +52,7 @@ export function freeUnusedTextures(retired: Set<THREE.Texture>, scene: THREE.Obj
   const env = (scene as THREE.Scene).environment;
   if (env) inUse.add(env);
   for (const t of retired) {
-    if (!inUse.has(t)) t.dispose();
+    if (!inUse.has(t) && !t.userData?.keepAlive) t.dispose();
   }
   retired.clear();
 }

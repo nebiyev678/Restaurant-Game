@@ -105,6 +105,11 @@ function mixHex(hexA: string, hexB: string, t: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
+const diningFloorTexCache = new Map<
+  string,
+  { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }
+>();
+
 export function createPrettyDiningFloorTextures(
   theme: CafeThemeDef,
   worldW: number,
@@ -115,6 +120,9 @@ export function createPrettyDiningFloorTextures(
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
 } {
+  const key = `${theme.id}|${theme.floorMode}|${theme.floorPrimary}|${theme.floorSecondary}|${worldW.toFixed(1)}|${worldD.toFixed(1)}|${maxAnisotropy}`;
+  const hit = diningFloorTexCache.get(key);
+  if (hit) return hit;
   const size = 1024;
   const mapCanvas = document.createElement('canvas');
   mapCanvas.width = size;
@@ -466,14 +474,19 @@ export function createPrettyDiningFloorTextures(
   const map = new THREE.CanvasTexture(mapCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = maxAnisotropy;
+  map.userData.keepAlive = true;
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.anisotropy = maxAnisotropy;
+  bumpMap.userData.keepAlive = true;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.anisotropy = maxAnisotropy;
+  roughnessMap.userData.keepAlive = true;
 
-  return { map, bumpMap, roughnessMap };
+  const out = { map, bumpMap, roughnessMap };
+  diningFloorTexCache.set(key, out);
+  return out;
 }
 
 export function createWoodTexture(

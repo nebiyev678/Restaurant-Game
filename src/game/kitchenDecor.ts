@@ -37,8 +37,14 @@ function tex(c: HTMLCanvasElement, srgb: boolean, rx: number, ry: number, aniso:
   return t;
 }
 
+const subwayTexCache = new Map<string, { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture }>();
+const terracottaTexCache = new Map<string, { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }>();
+
 /** Cream glazed subway tile (7.5 × 15 cm, running bond) with a bevel bump. Repeats per metre of wall. */
 export function createCreamSubwayTextures(widthM: number, heightM: number, aniso = 4) {
+  const key = `${widthM.toFixed(2)}|${heightM.toFixed(2)}|${aniso}`;
+  const hit = subwayTexCache.get(key);
+  if (hit) return hit;
   const W = 512;
   const H = 512;
   const cols = 4; // tiles per texture row (texture = 0.6 m wide)
@@ -85,11 +91,18 @@ export function createCreamSubwayTextures(widthM: number, heightM: number, aniso
   }
   const rx = widthM / 0.6;
   const ry = heightM / 0.6;
-  return { map: tex(color.c, true, rx, ry, aniso), bumpMap: tex(bump.c, false, rx, ry, aniso) };
+  const out = { map: tex(color.c, true, rx, ry, aniso), bumpMap: tex(bump.c, false, rx, ry, aniso) };
+  out.map.userData.keepAlive = true;
+  out.bumpMap.userData.keepAlive = true;
+  subwayTexCache.set(key, out);
+  return out;
 }
 
 /** Warm terracotta floor: 25 cm square tiles in sun-baked clay tones, with small cream insets at the corners. */
 export function createTerracottaFloorTextures(widthM: number, depthM: number, aniso = 4) {
+  const key = `${widthM.toFixed(2)}|${depthM.toFixed(2)}|${aniso}`;
+  const hit = terracottaTexCache.get(key);
+  if (hit) return hit;
   const S = 512;
   const n = 4; // tiles per texture side → texture = 1 m
   const cell = S / n;
@@ -163,11 +176,16 @@ export function createTerracottaFloorTextures(widthM: number, depthM: number, an
       bump.ctx.fill();
     }
   }
-  return {
+  const out = {
     map: tex(color.c, true, widthM, depthM, aniso),
     bumpMap: tex(bump.c, false, widthM, depthM, aniso),
     roughnessMap: tex(rough.c, false, widthM, depthM, aniso),
   };
+  out.map.userData.keepAlive = true;
+  out.bumpMap.userData.keepAlive = true;
+  out.roughnessMap.userData.keepAlive = true;
+  terracottaTexCache.set(key, out);
+  return out;
 }
 
 function brushedSteelTexture() {
@@ -672,3 +690,176 @@ export function mergeByMaterial(group: THREE.Group, opts: { cloneMaterials?: boo
   }
   return { group: out, materials };
 }
+
+/**
+ * Safely collapses static opaque meshes inside `group` that share an identical material signature
+ * (and shadow/renderOrder flags) into merged BufferGeometries. Skips transparent, animated/excluded,
+ * instanced, skinned, custom-shader, invisible, and userData-tagged meshes.
+ * Only merges buckets with 2+ meshes, leaving singletons and empty anchor groups intact.
+ */
+export function mergeEquivalentStaticMeshes(
+  group: THREE.Group,
+  opts: { exclude?: (THREE.Object3D | undefined)[]; excludeMats?: Set<THREE.Material> } = {}
+): number {
+  const excluded = new Set<THREE.Object3D>();
+  if (opts.exclude) {
+    for (const o of opts.exclude) {
+      if (o) excluded.add(o);
+    }
+  }
+  const excludeMats = opts.excludeMats;
+
+  group.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const rel = new THREE.Matrix4();
+
+  type Entry = { mesh: THREE.Mesh; mat: THREE.Material };
+  const buckets = new Map<string, Entry[]>();
+  const defaultOnBeforeCompile = THREE.Material.prototype.onBeforeCompile;
+
+  const visit = (o: THREE.Object3D) => {
+    if (!o.visible || excluded.has(o)) return;
+    const m = o as THREE.Mesh;
+    if (
+      m.isMesh &&
+      !(o as THREE.InstancedMesh).isInstancedMesh &&
+      !(o as THREE.SkinnedMesh).isSkinnedMesh &&
+      !Array.isArray(m.material)
+    ) {
+      const geo = m.geometry;
+      const mat = m.material;
+      const hasUserData =
+        (m.userData && Object.keys(m.userData).length > 0) ||
+        (mat.userData && Object.keys(mat.userData).length > 0);
+      if (
+        geo &&
+        geo.attributes.position &&
+        geo.attributes.position.count > 0 &&
+        Object.keys(geo.morphAttributes).length === 0 &&
+        !hasUserData &&
+        (!excludeMats || !excludeMats.has(mat)) &&
+        !mat.vertexColors &&
+        !mat.transparent &&
+        mat.opacity === 1 &&
+        mat.depthWrite !== false &&
+        mat.depthTest !== false &&
+        mat.alphaTest === 0 &&
+        !(mat as THREE.ShaderMaterial).isShaderMaterial &&
+        mat.onBeforeCompile === defaultOnBeforeCompile &&
+        geo.attributes.position.itemSize === 3 &&
+        (!geo.attributes.normal || geo.attributes.normal.itemSize === 3) &&
+        (!geo.attributes.uv || geo.attributes.uv.itemSize === 2)
+      ) {
+        const std = mat as THREE.MeshStandardMaterial;
+        const basic = mat as THREE.MeshBasicMaterial;
+        if (
+          (std.isMeshStandardMaterial || basic.isMeshBasicMaterial || mat.type === 'MeshLambertMaterial' || mat.type === 'MeshPhongMaterial') &&
+          !std.alphaMap &&
+          !std.envMap &&
+          !std.displacementMap &&
+          !std.lightMap
+        ) {
+          const isStd = std.isMeshStandardMaterial;
+          const phong = mat as THREE.MeshPhongMaterial;
+          const colorHex = basic.color ? basic.color.getHex() : 0xffffff;
+          const emissiveHex = isStd && std.emissive ? std.emissive.getHex() : 0;
+          const key = [
+            mat.type,
+            mat.side,
+            colorHex,
+            mat.vertexColors ? 1 : 0,
+            isStd && std.flatShading ? 1 : 0,
+            basic.fog ? 1 : 0,
+            mat.toneMapped ? 1 : 0,
+            mat.dithering ? 1 : 0,
+            mat.polygonOffset ? `${mat.polygonOffsetFactor}:${mat.polygonOffsetUnits}` : '0',
+            basic.wireframe ? 1 : 0,
+            isStd ? `${std.roughness.toFixed(3)}:${std.metalness.toFixed(3)}:${emissiveHex}:${std.emissiveIntensity.toFixed(3)}:${std.envMapIntensity.toFixed(2)}` : '',
+            mat.type === 'MeshPhongMaterial' ? `${phong.shininess}:${phong.specular?.getHex() ?? 0}` : '',
+            std.map?.uuid ?? '',
+            std.normalMap?.uuid ?? '',
+            std.bumpMap?.uuid ?? '',
+            std.roughnessMap?.uuid ?? '',
+            std.metalnessMap?.uuid ?? '',
+            std.emissiveMap?.uuid ?? '',
+            std.aoMap?.uuid ?? '',
+            m.castShadow ? 1 : 0,
+            m.receiveShadow ? 1 : 0,
+            m.renderOrder,
+            m.layers.mask,
+            geo.attributes.normal ? 1 : 0,
+            geo.attributes.uv ? 1 : 0,
+          ].join('|');
+          let list = buckets.get(key);
+          if (!list) {
+            list = [];
+            buckets.set(key, list);
+          }
+          list.push({ mesh: m, mat });
+        }
+      }
+    }
+    const children = o.children;
+    for (let i = 0; i < children.length; i++) {
+      visit(children[i]);
+    }
+  };
+
+  visit(group);
+
+  let savedDrawCalls = 0;
+  for (const entries of buckets.values()) {
+    if (entries.length < 2) continue;
+    const geos: THREE.BufferGeometry[] = [];
+    let valid = true;
+    for (const { mesh } of entries) {
+      const geo = mesh.geometry.clone();
+      rel.multiplyMatrices(inv, mesh.matrixWorld);
+      geo.applyMatrix4(rel);
+      for (const k of Object.keys(geo.attributes)) {
+        if (k !== 'position' && k !== 'normal' && k !== 'uv') geo.deleteAttribute(k);
+      }
+      if (!geo.attributes.normal) {
+        geo.computeVertexNormals();
+      }
+      if (!geo.attributes.uv) {
+        geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+      }
+      if (!geo.index) {
+        const count = geo.attributes.position.count;
+        const idx = new Uint32Array(count);
+        for (let i = 0; i < count; i++) idx[i] = i;
+        geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      } else if (!(geo.index.array instanceof Uint32Array)) {
+        const src = geo.index.array;
+        const idx = new Uint32Array(src.length);
+        for (let i = 0; i < src.length; i++) idx[i] = src[i];
+        geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      }
+      geo.clearGroups();
+      geo.morphAttributes = {};
+      geos.push(geo);
+    }
+    const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!merged) {
+      valid = false;
+    }
+    if (!valid || !merged) continue;
+
+    const first = entries[0];
+    const mm = new THREE.Mesh(merged, first.mat);
+    mm.castShadow = first.mesh.castShadow;
+    mm.receiveShadow = first.mesh.receiveShadow;
+    mm.renderOrder = first.mesh.renderOrder;
+    mm.layers.mask = first.mesh.layers.mask;
+    group.add(mm);
+
+    for (const { mesh } of entries) {
+      mesh.parent?.remove(mesh);
+    }
+    savedDrawCalls += entries.length - 1;
+  }
+  return savedDrawCalls;
+}
+

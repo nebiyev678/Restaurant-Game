@@ -17,6 +17,7 @@ import {
   createWallShelf,
   kitchenMats,
   mergeByMaterial,
+  mergeEquivalentStaticMeshes,
 } from './kitchenDecor';
 import type { ClothingItem } from './types';
 import { ChefRig, applyChefOutfit, chefCarryPoint, loadChefRig, triggerChefServe, triggerChefSurprise, updateChefRig } from './glbChef';
@@ -25,7 +26,7 @@ import { collectTextures, disposeObject, freeUnusedTextures } from './dispose';
 import { createShopBuilding, placeShopColliders } from './shopBuildings';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { sound } from './audio';
-import { QUALITY_PRESETS, ResolvedQuality } from './mobile';
+import { QUALITY_PRESETS, ResolvedQuality, isTouchDevice } from './mobile';
 import { ParkingTraffic } from './parking';
 import { CUISINES, getAlbumPriceMult, getMenuRecipes, getNextCuisine } from './cuisines';
 import { createCuisineDecor } from './cuisineDecor';
@@ -554,13 +555,17 @@ export class RestaurantWorldEngine {
   private contactShadowMesh: THREE.Mesh | null = null;
   private lastStationsKey = '';
   /** Called right after every rendered frame (HUD uses it to keep 3D-anchored icons glued on). */
-  private frameListener: (() => void) | null = null;
+  private frameListener: ((dt: number) => void) | null = null;
   // Tall back (-z) and left (-x) walls fade out when the camera swings behind them.
   // Layer 2 = walls, Layer 1 = trim/base/backsplash, Layer 0 = wall-mounted furniture (prevents coplanar Z-fighting on mobile).
   private backWallMats: { mat: THREE.MeshStandardMaterial; layer: 0 | 1 | 2 }[] = [];
   private leftWallMats: { mat: THREE.MeshStandardMaterial; layer: 0 | 1 | 2 }[] = [];
   private backWallFade = 1;
   private leftWallFade = 1;
+  private isTouch = isTouchDevice();
+  private shadowUpdateTimer = 0;
+  private lastSunTargetPos = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private singlePassDirty = true;
   private stationPulseTime = 0;
   private registerPos = new THREE.Vector3(-5.5, 0, -4.4);
   private customers: SimCustomer[] = [];
@@ -728,19 +733,29 @@ export class RestaurantWorldEngine {
     return this.quality;
   }
 
-  /** Frame-rate watchdog for 'auto' quality: two slow 4-second windows → one level down. */
+  private maxAnisotropy(): number {
+    const hw = this.renderer.capabilities.getMaxAnisotropy();
+    return this.isTouch ? Math.min(4, hw) : Math.min(8, hw);
+  }
+
+  private markShadowsDirty() {
+    this.renderer.shadowMap.needsUpdate = true;
+    this.shadowUpdateTimer = 0;
+  }
+
+  /** Frame-rate watchdog for 'auto' quality: steps down faster on mobile so struggling devices avoid thermal stalls. */
   private trackFrameRate(rawDt: number) {
     if (!this.autoQuality || this.paused || this.titleMode || this.quality === 'low') return;
     this.fpsAccum += rawDt;
     this.fpsFrames++;
-    if (this.fpsAccum < 4) return;
+    if (this.fpsAccum < 2.5) return;
     const fps = this.fpsFrames / this.fpsAccum;
     this.fpsAccum = 0;
     this.fpsFrames = 0;
     // "Slow" means well below the frame cap (30 FPS in Battery Saver is expected, not slow)
     if (fps < Math.min(38, this.maxFps * 0.66)) {
       this.slowWindows++;
-      if (this.slowWindows >= 2) {
+      if (this.slowWindows >= 2 || fps < 24) {
         this.setGraphicsQuality(this.quality === 'high' ? 'medium' : 'low', true);
       }
     } else {
@@ -1155,8 +1170,16 @@ export class RestaurantWorldEngine {
       .addScaledVector(SUN_AXIS_X, da)
       .addScaledVector(SUN_AXIS_Y, db)
       .addScaledVector(SUN_AXIS_Z, dc);
-    this.sunLight.position.copy(target).add(SUN_OFFSET);
-    this.sunLight.target.updateMatrixWorld();
+    const moved =
+      Math.abs(target.x - this.lastSunTargetPos.x) > 1e-4 ||
+      Math.abs(target.y - this.lastSunTargetPos.y) > 1e-4 ||
+      Math.abs(target.z - this.lastSunTargetPos.z) > 1e-4;
+    if (moved) {
+      this.lastSunTargetPos.copy(target);
+      this.sunLight.position.copy(target).add(SUN_OFFSET);
+      this.sunLight.target.updateMatrixWorld();
+      this.markShadowsDirty();
+    }
   }
 
   private updateNextRing(dt: number) {
@@ -1297,7 +1320,7 @@ export class RestaurantWorldEngine {
   }
 
   /** Registers a callback that runs after every rendered frame (pass null to clear). */
-  public setFrameListener(fn: (() => void) | null) {
+  public setFrameListener(fn: ((dt: number) => void) | null) {
     this.frameListener = fn;
   }
 
@@ -1362,16 +1385,21 @@ export class RestaurantWorldEngine {
       throw new WebGLUnavailableError(err);
     }
     this.renderer.setSize(width, height);
-    // Per-material clip planes (used only by the short unlock sweep on locked machines)
-    this.renderer.localClippingEnabled = true;
+    // Per-material clip planes force heavy shader variants on Android WebView; disable on touch devices.
+    this.renderer.localClippingEnabled = !this.isTouch;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, this.isTouch ? 1.25 : 2)
     );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // On mobile, update shadows conditionally/throttled instead of re-rendering the entire shadow map every frame
+    if (this.isTouch) {
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     this.container.appendChild(this.renderer.domElement);
 
@@ -1456,7 +1484,7 @@ export class RestaurantWorldEngine {
   }
 
   private buildStaticWorld() {
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.maxAnisotropy();
 
     // Extended City Ground Plane with procedural grass texture (no flat void!)
     const ground = new THREE.Mesh(
@@ -1604,7 +1632,9 @@ export class RestaurantWorldEngine {
       collectTextures(this.foodStreetGroup, this.retiredTextures);
       disposeObject(this.foodStreetGroup);
       this.foodStreetGroup = buildFoodStreetPlots(save.ownedRestaurants ?? [], getNextCuisine(save.activeCuisine ?? 'bistro'));
+      mergeEquivalentStaticMeshes(this.foodStreetGroup);
       this.scene.add(this.foodStreetGroup);
+      this.singlePassDirty = true;
     }
 
     // 2. Update Player Clothes
@@ -1635,12 +1665,14 @@ export class RestaurantWorldEngine {
         HOUSE_CATALOG.find((h) => h.id === save.activeHouseId) ?? HOUSE_CATALOG[0];
       const houseMesh = createHouseStructure(houseDef, save.ownedFurniture);
       houseMesh.position.set(40, 0, -5);
+      mergeEquivalentStaticMeshes(houseMesh);
       this.homeGroup.add(houseMesh);
       // Front yard, walk and entrance fitted to this house's footprint
       const yard = buildHomeYard(8.4 * houseDef.sizeScale, 7.4 * houseDef.sizeScale);
       this.homeGroup.add(yard.group);
       this.homeYardColliders = yard.colliders;
       this.rebuildHomeColliders(houseDef, save.ownedFurniture);
+      this.singlePassDirty = true;
     }
 
     // 4. Update Owned Vehicle Parked in Driveway / Street
@@ -1658,6 +1690,7 @@ export class RestaurantWorldEngine {
           this.playerCarParts.group.position.copy(this.carPos);
           this.playerCarParts.group.rotation.y = this.carYaw;
           this.scene.add(this.playerCarParts.group);
+          this.singlePassDirty = true;
         }
       }
     }
@@ -1692,7 +1725,9 @@ export class RestaurantWorldEngine {
     this.lockedPreviews = [];
     this.restaurantColliders = [];
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.maxAnisotropy();
+    this.singlePassDirty = true;
+    this.markShadowsDirty();
     const w = tier === 1 ? 15 : tier === 2 ? 17 : tier >= 4 ? 20 : 18.5;
     const d = tier === 1 ? 14 : tier === 2 ? 16 : tier >= 4 ? 19 : 17.5;
     const centerX = -4.5;
@@ -1850,6 +1885,10 @@ export class RestaurantWorldEngine {
       { mat: leftSet.subway, layer: 1 },
     ];
     for (const entry of [...this.backWallMats, ...this.leftWallMats]) {
+      // Keep alpha-capable permanently so fading never triggers a live shader recompile on mobile.
+      entry.mat.transparent = true;
+      entry.mat.opacity = 1;
+      entry.mat.depthWrite = true;
       entry.mat.polygonOffset = true;
       entry.mat.polygonOffsetFactor = entry.layer === 2 ? 2 : 1;
       entry.mat.polygonOffsetUnits = entry.layer === 2 ? 4 : 2;
@@ -1861,17 +1900,21 @@ export class RestaurantWorldEngine {
     backWall.position.set(centerX, 1.48, minZ + 0.14);
     backWall.castShadow = true;
     backWall.receiveShadow = true;
+    backWall.renderOrder = -3;
     this.restaurantGroup.add(backWall);
 
     // Top Caramel-Wood Cap & Baseboard Trim on Back Wall
     const backCap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.14, 0.38), backSet.trim);
     backCap.position.set(centerX, 2.98, minZ + 0.14);
+    backCap.renderOrder = -2;
     const backBase = new THREE.Mesh(new THREE.BoxGeometry(w - 0.56, 0.24, 0.06), backSet.base);
     backBase.position.set(centerX, 0.2, minZ + 0.305);
+    backBase.renderOrder = -2;
     // White subway-tile kitchen backsplash cleanly bounded between corner and divider pilasters
     const backBacksplash = new THREE.Mesh(new THREE.BoxGeometry(5.12, KITCHEN_TILE_H, 0.04), backSet.subway);
     backBacksplash.position.set(minX + 2.91, 0.326 + KITCHEN_TILE_H / 2, minZ + 0.305);
     backBacksplash.receiveShadow = true;
+    backBacksplash.renderOrder = -2;
     this.restaurantGroup.add(backCap, backBase, backBacksplash);
 
     this.restaurantColliders.push({
@@ -1887,18 +1930,22 @@ export class RestaurantWorldEngine {
     leftWall.position.set(minX + 0.14, 1.48, 0.14);
     leftWall.castShadow = true;
     leftWall.receiveShadow = true;
+    leftWall.renderOrder = -3;
     this.restaurantGroup.add(leftWall);
 
     const leftCap = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.14, d - 0.22), leftSet.trim);
     leftCap.position.set(minX + 0.14, 2.98, 0.17);
+    leftCap.renderOrder = -2;
     const leftBase = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, d - 0.56), leftSet.base);
     leftBase.position.set(minX + 0.305, 0.2, 0);
+    leftBase.renderOrder = -2;
     const leftTileStartZ = minZ + 0.34;
     const leftTileEndZ = maxZ - 0.28;
     const leftTileSpan = leftTileEndZ - leftTileStartZ;
     const leftBacksplash = new THREE.Mesh(new THREE.BoxGeometry(0.04, KITCHEN_TILE_H, leftTileSpan), leftSet.subway);
     leftBacksplash.position.set(minX + 0.305, 0.326 + KITCHEN_TILE_H / 2, (leftTileStartZ + leftTileEndZ) / 2);
     leftBacksplash.receiveShadow = true;
+    leftBacksplash.renderOrder = -2;
     this.restaurantGroup.add(leftCap, leftBase, leftBacksplash);
 
     // Soft shadow where the floor meets the back and left walls (reads as ambient occlusion)
@@ -1929,6 +1976,7 @@ export class RestaurantWorldEngine {
       );
       pilaster.position.set(px, 1.52, pz);
       pilaster.castShadow = true;
+      pilaster.renderOrder = -2;
       this.restaurantGroup.add(pilaster);
     }
 
@@ -1940,6 +1988,10 @@ export class RestaurantWorldEngine {
       maxZ: maxZ + 0.16,
     });
 
+    // Batch static opaque restaurant shell & prop meshes together to cut draw calls drastically
+    const staticPropsGroup = new THREE.Group();
+    this.restaurantGroup.add(staticPropsGroup);
+
     // Low Cutaway Perimeter Half-Walls with Flower Planters along Front (+Z) and Entrance Side (+X)
     const frontHalfLen = w - 0.28;
     const frontHalfWall = createCutawayHalfWallSegment(
@@ -1949,7 +2001,7 @@ export class RestaurantWorldEngine {
       true
     );
     frontHalfWall.position.set(minX + 0.28 + frontHalfLen / 2, 0.1, maxZ - 0.14);
-    this.restaurantGroup.add(frontHalfWall);
+    staticPropsGroup.add(frontHalfWall);
     this.restaurantColliders.push({
       kind: 'aabb',
       minX: minX - 0.16,
@@ -1968,7 +2020,7 @@ export class RestaurantWorldEngine {
     );
     topRightHalfWall.rotation.y = Math.PI / 2;
     topRightHalfWall.position.set(maxX - 0.14, 0.1, minZ + 0.28 + topRightLen / 2);
-    this.restaurantGroup.add(topRightHalfWall);
+    staticPropsGroup.add(topRightHalfWall);
     this.restaurantColliders.push({
       kind: 'aabb',
       minX: maxX - 0.34,
@@ -1986,7 +2038,7 @@ export class RestaurantWorldEngine {
     );
     botRightHalfWall.rotation.y = Math.PI / 2;
     botRightHalfWall.position.set(maxX - 0.14, 0.1, 1.95 + botRightLen / 2);
-    this.restaurantGroup.add(botRightHalfWall);
+    staticPropsGroup.add(botRightHalfWall);
     this.restaurantColliders.push({
       kind: 'aabb',
       minX: maxX - 0.34,
@@ -1998,10 +2050,10 @@ export class RestaurantWorldEngine {
     // Grand Diner Entrance Archway (Open Double Glass Doors + Scalloped Striped Awning + Chef Crest Sign + Topiary Pots + Doormat)
     const entranceArch = createEntranceArchwayMesh(activeTheme.trimColor, activeTheme.wainscotColor);
     entranceArch.position.set(maxX - 0.1, 0.1, 0);
-    this.restaurantGroup.add(entranceArch);
+    staticPropsGroup.add(entranceArch);
     // Country dressing: name sign, pennant bunting and lanterns / flower baskets / carpets
     const decor = createCuisineDecor(this.saveRef.current.activeCuisine ?? 'bistro', maxX - 0.1);
-    this.restaurantGroup.add(decor.group);
+    staticPropsGroup.add(decor.group);
     this.cuisineGlowMats = decor.glowMats;
     this.restaurantColliders.push(
       { kind: 'circle', x: maxX - 0.1, z: -1.95, r: 0.25 },
@@ -2034,7 +2086,7 @@ export class RestaurantWorldEngine {
         hasTerrace
       );
       terrace.group.position.set(maxX, 0, 0);
-      this.restaurantGroup.add(terrace.group);
+      staticPropsGroup.add(terrace.group);
       for (const c of terrace.colliders) {
         this.restaurantColliders.push(
           c.kind === 'circle'
@@ -2051,7 +2103,7 @@ export class RestaurantWorldEngine {
           activeTheme.lightColor,
           activeTheme.lightColor
         );
-        this.restaurantGroup.add(strand.group);
+        staticPropsGroup.add(strand.group);
       }
     }
 
@@ -2063,7 +2115,7 @@ export class RestaurantWorldEngine {
       activeTheme.lightColor,
       activeTheme.lightColor
     );
-    this.restaurantGroup.add(stringLights.group);
+    staticPropsGroup.add(stringLights.group);
 
     // Warm Dining Room Overhead Glow + Pendant Lamps + Wall Sconces + Hanging Ivy + Framed Burger Art
     const diningLight = new THREE.PointLight('#ffcf8f', 4.2, 20, 1.5);
@@ -2201,7 +2253,7 @@ export class RestaurantWorldEngine {
       // Black rubber anti-fatigue mat where the cook stands
       const mat = st.type === 'bar' ? createAntiFatigueMatMesh(1.5, 0.75) : createAntiFatigueMatMesh(0.75, 1.5);
       mat.position.set(rx, 0.111, rz);
-      this.restaurantGroup.add(mat);
+      staticPropsGroup.add(mat);
 
       this.stations.push({ type: st.type, x: rx, z: rz, mx: st.x, mz: st.z, ring });
     });
@@ -2210,7 +2262,7 @@ export class RestaurantWorldEngine {
     const passCounter = createPassThroughCounterMesh(activeTheme);
     passCounter.rotation.y = Math.PI / 2;
     passCounter.position.set(passX, 0.1, passZ);
-    this.restaurantGroup.add(passCounter);
+    staticPropsGroup.add(passCounter);
     this.restaurantColliders.push({
       kind: 'aabb',
       minX: passX - 0.4,
@@ -2222,7 +2274,7 @@ export class RestaurantWorldEngine {
     // Service Counter / Cash Register (clear of Espresso Bar ring and Pass-Through Counter)
     const regMesh = createRegisterStationMesh(activeTheme);
     regMesh.position.set(-5.4, 0.1, -3.55);
-    this.restaurantGroup.add(regMesh);
+    staticPropsGroup.add(regMesh);
     if (hasTakeawayCounter) {
       // Takeaway Counter expansion: lit sign, paper bags and four numbered queue spots
       const sign = createTakeawaySign(this.cozyGlows);
@@ -2231,13 +2283,13 @@ export class RestaurantWorldEngine {
       bags.position.set(-6.15, 1.06, -3.4);
       const spots = createQueueMarkers(RestaurantWorldEngine.TAKEAWAY_SLOTS_X);
       spots.position.z = -2.35;
-      this.restaurantGroup.add(sign, bags, spots);
+      staticPropsGroup.add(sign, bags, spots);
     }
     if (ownedExpansions.includes('pro_kitchen')) {
       // Professional Kitchen expansion: heat lamps keep dishes warm over the pass
       const lamps = createHeatLampBar(2.2, this.cozyGlows, this.cozyBulbs);
       lamps.position.set(passX, 2.45, passZ);
-      this.restaurantGroup.add(lamps);
+      staticPropsGroup.add(lamps);
     }
     this.registerPos.set(-5.4, 0, -2.35);
     this.restaurantColliders.push({
@@ -2253,7 +2305,7 @@ export class RestaurantWorldEngine {
     const fridgeZ = minZ + 0.85;
     const fridge = createRefrigeratorMesh();
     fridge.position.set(fridgeX, 0.1, fridgeZ);
-    this.restaurantGroup.add(fridge);
+    staticPropsGroup.add(fridge);
     this.restaurantColliders.push({
       kind: 'aabb',
       minX: minX + 0.34,
@@ -2266,7 +2318,7 @@ export class RestaurantWorldEngine {
     const sinkZ = minZ + 0.86;
     const sink = createSinkStationMesh();
     sink.position.set(sinkX, 0.1, sinkZ);
-    this.restaurantGroup.add(sink);
+    staticPropsGroup.add(sink);
     this.restaurantColliders.push({
       kind: 'aabb',
       minX: sinkX - 0.77,
@@ -2279,7 +2331,7 @@ export class RestaurantWorldEngine {
     const trayZ = minZ + 0.8;
     const trayStation = createTrayStationMesh();
     trayStation.position.set(trayX, 0.1, trayZ);
-    this.restaurantGroup.add(trayStation);
+    staticPropsGroup.add(trayStation);
     this.restaurantColliders.push({
       kind: 'aabb',
       minX: trayX - 0.72,
@@ -2292,7 +2344,7 @@ export class RestaurantWorldEngine {
     const binZ = minZ + 0.74;
     const trashBin = createTrashBinMesh();
     trashBin.position.set(binX, 0.1, binZ);
-    this.restaurantGroup.add(trashBin);
+    staticPropsGroup.add(trashBin);
     this.restaurantColliders.push({
       kind: 'aabb',
       minX: binX - 0.38,
@@ -2303,7 +2355,15 @@ export class RestaurantWorldEngine {
 
     const menuBoard = createMenuBoardMesh();
     menuBoard.position.set(centerX + 3.8, 1.88, minZ + 0.365);
-    this.restaurantGroup.add(menuBoard);
+    staticPropsGroup.add(menuBoard);
+
+    // Merge all matching static opaque meshes across the restaurant shell, entrance, terraces, and props
+    const staticExcludeMats = new Set<THREE.Material>([
+      ...this.cuisineGlowMats,
+      ...this.cozyBulbs,
+      ...this.cozyGlows.map((g) => g.mat),
+    ]);
+    mergeEquivalentStaticMeshes(staticPropsGroup, { excludeMats: staticExcludeMats });
 
     // Dining room furniture and decorations come from the saved layout (design mode)
     this.fixedRestaurantColliders = this.restaurantColliders.slice();
@@ -2587,6 +2647,14 @@ export class RestaurantWorldEngine {
       }
       root.add(mesh);
     }
+    const excludeMats = new Set<THREE.Material>([
+      ...bulbs,
+      ...glows.map((g) => g.mat),
+    ]);
+    mergeEquivalentStaticMeshes(root, {
+      exclude: [parts?.dirtyMesh, parts?.plateAnchor],
+      excludeMats,
+    });
     return { root, parts, glows, bulbs };
   }
 
@@ -3450,7 +3518,9 @@ export class RestaurantWorldEngine {
       pmrem.dispose();
       this.sunLight.shadow.map?.dispose();
       this.sunLight.shadow.map = null;
-      this.renderer.shadowMap.needsUpdate = true;
+      this.lastSunTargetPos.set(Infinity, Infinity, Infinity);
+      this.markShadowsDirty();
+      this.singlePassDirty = true;
       if (this.postFx) {
         const level = this.postFx.getLevel();
         this.postFx.dispose();
@@ -4319,6 +4389,16 @@ export class RestaurantWorldEngine {
     const bakedLower = mergeByMaterial(lower).group;
     const left = mergeByMaterial(leftUpper, { cloneMaterials: true });
     const back = mergeByMaterial(backUpper, { cloneMaterials: true });
+    for (const m of [...left.materials, ...back.materials]) {
+      m.transparent = true;
+      m.opacity = 1;
+      m.depthWrite = true;
+    }
+    for (const g of [left.group, back.group]) {
+      g.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) o.renderOrder = -1;
+      });
+    }
     for (const g of [bakedLower, left.group, back.group]) {
       g.traverse((o) => {
         const geo = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
@@ -4334,6 +4414,20 @@ export class RestaurantWorldEngine {
 
   /** Unlock moment: a glowing scan line sweeps up; the real machine builds below it while the hologram dissolves above. */
   private startMaterialize(type: StationType, ghost: THREE.Group, machine: THREE.Group) {
+    // On touch devices, skip clipping-plane shader clones and compileAsync (which stall/freeze Android WebView)
+    // and use the instant spring bounce + sparkle burst instead.
+    if (this.isTouch || !this.renderer.localClippingEnabled) {
+      const box = new THREE.Box3().setFromObject(machine);
+      const c = box.getCenter(new THREE.Vector3());
+      sound.playMaterialize();
+      this.spawnBurst(c.x, box.max.y + 0.08, c.z, '#8fe3ff', 18);
+      this.spawnBurst(c.x, box.max.y, c.z, '#facc15', 14);
+      this.stationCelebrations.push({ type, t: 0 });
+      this.singlePassDirty = true;
+      this.markShadowsDirty();
+      disposeObject(ghost);
+      return;
+    }
     const parts = lockedPreviewSweepParts(ghost);
     if (!parts) return;
     machine.updateMatrixWorld(true);
@@ -4590,7 +4684,6 @@ export class RestaurantWorldEngine {
     }
   }
 
-  private singlePassScanFrame = 45;
   private singlePassChecked = new WeakSet<THREE.Material>();
   /**
    * three.js draws a transparent double-sided material in two passes and flags it needsUpdate
@@ -4695,13 +4788,20 @@ export class RestaurantWorldEngine {
       this.trackFrameRate(rawDt);
 
       this.updateSimulation(dt);
-      if (++this.singlePassScanFrame >= 45) {
-        this.singlePassScanFrame = 0;
+      if (this.singlePassDirty) {
+        this.singlePassDirty = false;
         this.forceSinglePassTransparents();
+      }
+      if (this.isTouch && this.renderer.shadowMap.enabled && !this.paused && !this.titleMode) {
+        this.shadowUpdateTimer += dt;
+        if (this.shadowUpdateTimer >= 0.05) {
+          this.shadowUpdateTimer = 0;
+          this.renderer.shadowMap.needsUpdate = true;
+        }
       }
       if (this.postFx) this.postFx.render(dt);
       else this.renderer.render(this.scene, this.camera);
-      this.frameListener?.();
+      this.frameListener?.(dt);
 
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
@@ -4902,12 +5002,7 @@ export class RestaurantWorldEngine {
     const apply = (mats: { mat: THREE.MeshStandardMaterial; layer: 0 | 1 | 2 }[], fade: number) => {
       const see = fade < 0.98;
       for (const { mat: m, layer } of mats) {
-        // needsUpdate is required: three.js bakes an OPAQUE define (alpha forced to 1) into the shader
-        // from 'transparent', so the program must be rebuilt when the wall starts or stops fading
-        if (m.transparent !== see) {
-          m.transparent = see;
-          m.needsUpdate = true;
-        }
+        // transparent stays true permanently so fading never triggers WebGL shader recompilation mid-orbit.
         m.opacity = see ? fade : 1;
         m.depthWrite = fade > 0.6;
         // Layered polygonOffset keeps walls (layer 2) behind trim/backsplash (layer 1) behind furniture (layer 0),
@@ -4932,9 +5027,9 @@ export class RestaurantWorldEngine {
     this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredX, 10, dt);
     this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, desiredY, 10, dt);
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredZ, 10, dt);
-    if (Math.abs(this.camera.position.x - desiredX) < 0.0015) this.camera.position.x = desiredX;
-    if (Math.abs(this.camera.position.y - desiredY) < 0.0015) this.camera.position.y = desiredY;
-    if (Math.abs(this.camera.position.z - desiredZ) < 0.0015) this.camera.position.z = desiredZ;
+    if (Math.abs(this.camera.position.x - desiredX) < 0.0003) this.camera.position.x = desiredX;
+    if (Math.abs(this.camera.position.y - desiredY) < 0.0003) this.camera.position.y = desiredY;
+    if (Math.abs(this.camera.position.z - desiredZ) < 0.0003) this.camera.position.z = desiredZ;
     this.camera.lookAt(this.camTarget);
     this.updateWallFade(dt);
   }
@@ -6674,7 +6769,9 @@ export class RestaurantWorldEngine {
     this.sunLight.shadow.map = null;
     const textures = new Set<THREE.Texture>();
     collectTextures(this.scene, textures);
-    textures.forEach((t) => t.dispose());
+    textures.forEach((t) => {
+      if (!t.userData?.keepAlive) t.dispose();
+    });
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;

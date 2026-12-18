@@ -404,6 +404,7 @@ export default function App() {
   // frame by the engine's frame listener, so they never lag behind a moving camera.
   const bubbleEls = useRef(new Map<string, HTMLElement>());
   const bubbleAnchors = useRef(new Map<string, { x: number; y: number; z: number }>());
+  const bubbleOffsetsRef = useRef(new Map<string, number>());
   // Stable ref callback per bubble id (an inline ref would detach/reattach every render)
   const bubbleRefCallbacks = useRef(new Map<string, (el: HTMLElement | null) => void>());
   const bubbleStartPos = useRef(new Map<string, { x: number; y: number }>());
@@ -414,9 +415,12 @@ export default function App() {
     if (!cb) {
       cb = (el: HTMLElement | null) => {
         if (el) {
-          const p = bubbleStartPos.current.get(id);
+          const anchor = bubbleAnchors.current.get(id);
+          const live = anchor && engineRef.current ? engineRef.current.projectWorld(anchor.x, anchor.y, anchor.z) : null;
+          const p = live ?? bubbleStartPos.current.get(id);
           if (p && !el.style.transform) {
-            el.style.transform = `translate3d(${p.x}px, ${p.y}px, 0) translate(-50%, -100%)`;
+            const off = bubbleOffsetsRef.current.get(id) ?? 0;
+            el.style.transform = `translate3d(${p.x.toFixed(2)}px, ${(p.y + off).toFixed(2)}px, 0) translate(-50%, -100%)`;
           }
           bubbleEls.current.set(id, el);
         } else {
@@ -810,23 +814,27 @@ export default function App() {
             }
           })
         : null;
-    const offsets = new Map<string, number>();
+    const offsets = bubbleOffsetsRef.current;
     const wasStacked = new Set<string>();
+    const signOrder = new Map<string, number>();
     const prevTransforms = new WeakMap<HTMLElement, string>();
     const prevStems = new WeakMap<HTMLElement, string>();
+    const prevVis = new WeakMap<HTMLElement, boolean>();
     let frame = 0;
     const GAP = 3;
     const HYS = 5;
-    engine.setFrameListener(() => {
+    const ORDER_HYS = 14;
+    engine.setFrameListener((dt: number) => {
       frame++;
-      const dpr = Math.min(window.devicePixelRatio || 1, 3);
-      const snap = (v: number) => Math.round(v * dpr) / dpr;
       const signs: SignItem[] = [];
       bubbleEls.current.forEach((el, id) => {
         const a = bubbleAnchors.current.get(id);
         if (!a) return;
         const p = engine.projectWorld(a.x, a.y, a.z);
-        el.style.visibility = p.visible ? '' : 'hidden';
+        if (prevVis.get(el) !== p.visible) {
+          prevVis.set(el, p.visible);
+          el.style.visibility = p.visible ? '' : 'hidden';
+        }
         const prio = el.dataset.declutter;
         if (prio !== undefined && p.visible) {
           if (!watched.has(el)) {
@@ -839,16 +847,39 @@ export default function App() {
           signs.push({ el, id, x: p.x, y: p.y, w: sz.w, h: sz.h, prio: Number(prio) });
           return;
         }
-        const tx = `translate3d(${snap(p.x)}px, ${snap(p.y)}px, 0) translate(-50%, -100%)`;
+        const tx = `translate3d(${p.x.toFixed(2)}px, ${p.y.toFixed(2)}px, 0) translate(-50%, -100%)`;
         if (prevTransforms.get(el) !== tx) {
           prevTransforms.set(el, tx);
           el.style.transform = tx;
         }
       });
       if (!signs.length) return;
-      // Most important first (ready food, waiting orders, the machine you stand at);
-      // quantize Y and tie-break by id so adjacent signs don't swap stack order on micro-drift.
-      signs.sort((a, b) => b.prio - a.prio || Math.round(b.y / 4) - Math.round(a.y / 4) || a.id.localeCompare(b.id));
+      // Most important first; within the same priority, preserve previous relative order unless
+      // another sign drops >14px lower on screen so rotating the camera never flips stacks abruptly.
+      signs.sort((a, b) => {
+        if (b.prio !== a.prio) return b.prio - a.prio;
+        const ra = signOrder.get(a.id);
+        const rb = signOrder.get(b.id);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        return b.y - a.y || a.id.localeCompare(b.id);
+      });
+      for (let pass = 0; pass < signs.length; pass++) {
+        let swapped = false;
+        for (let i = 0; i < signs.length - 1; i++) {
+          const cur = signs[i];
+          const nxt = signs[i + 1];
+          if (cur.prio === nxt.prio && nxt.y - cur.y > ORDER_HYS) {
+            signs[i] = nxt;
+            signs[i + 1] = cur;
+            swapped = true;
+          }
+        }
+        if (!swapped) break;
+      }
+      for (let i = 0; i < signs.length; i++) signOrder.set(signs[i].id, i);
+      const alpha = dt > 0 ? 1 - Math.exp(-18 * dt) : 1;
       const placed: { l: number; r: number; t: number; b: number }[] = [];
       for (const s of signs) {
         const l = s.x - s.w / 2;
@@ -867,16 +898,16 @@ export default function App() {
         else wasStacked.delete(s.id);
         const target = b - s.y;
         const prev = offsets.get(s.id) ?? target;
-        const off = Math.abs(target - prev) < 0.75 ? target : prev + (target - prev) * 0.35;
+        const off = Math.abs(target - prev) < 0.15 ? target : prev + (target - prev) * alpha;
         offsets.set(s.id, off);
         // Reserve the settled spot so neighbours don't chase a moving target
         placed.push({ l, r, t: s.y + target - s.h, b: s.y + target });
-        const tx = `translate3d(${snap(s.x)}px, ${snap(s.y + off)}px, 0) translate(-50%, -100%)`;
+        const tx = `translate3d(${s.x.toFixed(2)}px, ${(s.y + off).toFixed(2)}px, 0) translate(-50%, -100%)`;
         if (prevTransforms.get(s.el) !== tx) {
           prevTransforms.set(s.el, tx);
           s.el.style.transform = tx;
         }
-        const stem = `${Math.round(Math.max(0, -off))}px`;
+        const stem = `${Math.max(0, -off).toFixed(1)}px`;
         if (prevStems.get(s.el) !== stem) {
           prevStems.set(s.el, stem);
           s.el.style.setProperty('--stem', stem);
@@ -888,6 +919,7 @@ export default function App() {
             offsets.delete(id);
             sizes.delete(id);
             wasStacked.delete(id);
+            signOrder.delete(id);
           }
         }
       }

@@ -1359,14 +1359,21 @@ function paintFloorTile(id: FloorId, size: number): HTMLCanvasElement {
   return c;
 }
 
+const decorFloorTexCache = new Map<string, THREE.CanvasTexture>();
+
 /** Floor texture covering a `w` × `d` metre room. */
 export function createDecorFloorTexture(id: FloorId, w: number, d: number, maxAniso = 4): THREE.CanvasTexture {
+  const key = `${id}|${w.toFixed(2)}|${d.toFixed(2)}|${maxAniso}`;
+  const hit = decorFloorTexCache.get(key);
+  if (hit) return hit;
   const tile = paintFloorTile(id, 128);
   const t = new THREE.CanvasTexture(tile);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(w * (id === 'herringbone' ? 1.1 : 0.85), d * (id === 'herringbone' ? 1.1 : 0.85));
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = maxAniso;
+  t.userData.keepAlive = true;
+  decorFloorTexCache.set(key, t);
   return t;
 }
 
@@ -1461,12 +1468,19 @@ function paintWallTile(id: WallId, size: number): HTMLCanvasElement {
   return c;
 }
 
+const decorWallTexCache = new Map<string, THREE.CanvasTexture>();
+
 /** Wallpaper for a wall `w` metres long and `h` tall. */
 export function createDecorWallTexture(id: WallId, w: number, h: number): THREE.CanvasTexture {
+  const key = `${id}|${w.toFixed(2)}|${h.toFixed(2)}`;
+  const hit = decorWallTexCache.get(key);
+  if (hit) return hit;
   const t = new THREE.CanvasTexture(paintWallTile(id, 128));
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(w / 1.2, h / 1.2);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.userData.keepAlive = true;
+  decorWallTexCache.set(key, t);
   return t;
 }
 
