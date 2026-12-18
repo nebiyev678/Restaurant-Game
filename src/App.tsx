@@ -2086,7 +2086,7 @@ export default function App() {
         <TitleScreen
           hasSavedCareer={hasSavedCareer}
           savedLevel={save.restaurantLevel}
-          savedWealth={save.restaurantCash + save.personalWallet}
+          savedCash={save.restaurantCash}
           onStart={() => {
             sound.unlock();
             sound.startMusic();

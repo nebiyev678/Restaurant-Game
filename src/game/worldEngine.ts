@@ -589,6 +589,8 @@ export class RestaurantWorldEngine {
   public static readonly MAX_QUALITY = 1.3;
   /** Machine the chef is walking to in order to pick up its finished dish. */
   private pendingTakeStation: StationType | null = null;
+  /** Machine whose sign (or order) was tapped from afar: the chef walks into its circle, then the cooking window opens. */
+  private pendingCook: { type: StationType; order: CustomerOrder | null } | null = null;
   /** Beginner tutorial: what the bouncing arrow points at, and the calm one-guest mode. */
   private guideTarget: GuideTargetKind | null = null;
   private guideMaxCustomers: number | null = null;
@@ -955,6 +957,42 @@ export class RestaurantWorldEngine {
         this.pendingTakeStation = null;
       }
     }
+
+    // Chef walked over after tapping a machine sign from afar: open the cooking window on arrival
+    if (this.pendingCook) {
+      const { type, order } = this.pendingCook;
+      const st = this.stations.find((s) => s.type === type);
+      if (!st || this.inVehicle || this.heldRecipe) {
+        this.pendingCook = null;
+      } else if (Math.hypot(this.playerPos.x - st.x, this.playerPos.z - st.z) < RestaurantWorldEngine.STATION_COLLECT_RADIUS) {
+        this.pendingCook = null;
+        this.tapWalkTarget = null;
+        this.tapWaypoints = [];
+        // The order may have been served or have left while walking
+        const still = order && this.orders.includes(order) ? order : null;
+        this.callbacks.onCookRequested(type, still ?? this.orders.find((o) => this.remainingAtStation(o, type)) ?? null);
+      } else if (!this.tapWalkTarget) {
+        // The walk ended (blocked or cancelled) before reaching the circle
+        this.pendingCook = null;
+      }
+    }
+  }
+
+  /**
+   * Cooking at a machine happens standing in its circle (as the tutorial teaches). When its sign is
+   * tapped from further away, the chef first walks there; returns true when that walk was started.
+   * (Order bubbles and the order list keep cooking from anywhere: that's their quick-cook shortcut.)
+   */
+  private walkToCook(type: StationType, order: CustomerOrder | null): boolean {
+    if (this.inVehicle || this.heldRecipe) return false;
+    const st = this.stations.find((s) => s.type === type);
+    if (!st) return false;
+    if (Math.hypot(this.playerPos.x - st.x, this.playerPos.z - st.z) < RestaurantWorldEngine.STATION_COLLECT_RADIUS) return false;
+    this.pendingTakeStation = null;
+    this.setTapTarget(new THREE.Vector3(st.x, 0, st.z));
+    if (!this.tapWalkTarget) return false;
+    this.pendingCook = { type, order };
+    return true;
   }
 
   private placeDishOnStation(type: StationType, job: { recipeId: RecipeId; slot?: number; mesh?: THREE.Group }) {
@@ -1344,6 +1382,7 @@ export class RestaurantWorldEngine {
       }
     }
     const pending = this.orders.find((o) => this.remainingAtStation(o, type)) ?? null;
+    if (this.walkToCook(type, pending)) return;
     this.callbacks.onCookRequested(type, pending);
   }
 
@@ -3400,6 +3439,16 @@ export class RestaurantWorldEngine {
         this.designPointerDown(e);
         return;
       }
+      // A primary pointer starts a new gesture with no other finger down. A finger whose "up" never
+      // arrived (lifted while the app was switching away, or over another layer) must not linger:
+      // it would turn every later one-finger drag into a two-finger twist that swings the camera.
+      if (e.isPrimary && activePointers.size > 0) {
+        activePointers.clear();
+        this.draggingCam = false;
+        camPointerId = null;
+        lastPinchDist = 0;
+        lastPinchAngle = lastPinchMidX = null;
+      }
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (activePointers.size === 1) {
         camPointerId = e.pointerId;
@@ -3448,7 +3497,8 @@ export class RestaurantWorldEngine {
       if (!this.draggingCam || e.pointerId !== camPointerId || this.titleMode) return;
       const dx = e.clientX - this.dragStart.x;
       const dy = e.clientY - this.dragStart.y;
-      if (Math.hypot(dx, dy) > 6) this.pointerMoved = true;
+      // Touch needs a more deliberate drag before the camera turns, so a slightly slipping tap stays a tap
+      if (Math.hypot(dx, dy) > (e.pointerType === 'touch' ? 12 : 6)) this.pointerMoved = true;
       if (this.pointerMoved) {
         this.camAzimuth -= dx * 0.0065;
         this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045, 0.35, 1.15);
@@ -3540,6 +3590,16 @@ export class RestaurantWorldEngine {
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
+    // Leaving the app mid-touch may never deliver the finger's "up": forget every pointer then
+    const forgetPointers = () => {
+      activePointers.clear();
+      this.draggingCam = false;
+      camPointerId = null;
+      lastPinchDist = 0;
+      lastPinchAngle = lastPinchMidX = null;
+    };
+    window.addEventListener('blur', forgetPointers);
+    document.addEventListener('visibilitychange', forgetPointers);
     dom.addEventListener('wheel', onWheel, { passive: true });
     dom.addEventListener('webglcontextlost', onContextLost);
     dom.addEventListener('webglcontextrestored', onContextRestored);
@@ -3553,6 +3613,8 @@ export class RestaurantWorldEngine {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('blur', forgetPointers);
+      document.removeEventListener('visibilitychange', forgetPointers);
       dom.removeEventListener('wheel', onWheel);
       dom.removeEventListener('webglcontextlost', onContextLost);
       dom.removeEventListener('webglcontextrestored', onContextRestored);
@@ -3789,6 +3851,7 @@ export class RestaurantWorldEngine {
     });
     this.cookJobs.clear();
     this.pendingTakeStation = null;
+    this.pendingCook = null;
     this.clearHeldDish();
     this.parking?.clear();
     this.streakCount = 0;
@@ -5052,6 +5115,7 @@ export class RestaurantWorldEngine {
     if (hasDirectional) {
       this.tapWalkTarget = null;
       this.pendingTakeStation = null;
+      this.pendingCook = null;
       this.tapWaypoints = [];
       const sinA = Math.sin(this.camAzimuth);
       const cosA = Math.cos(this.camAzimuth);

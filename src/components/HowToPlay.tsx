@@ -47,7 +47,7 @@ const topics = (isTouch: boolean, side: 'left' | 'right'): Topic[] => [
     title: 'Machines & cooking',
     points: [
       'Each dish is made on its own machine (grill, fryer, oven…). The sign above a machine shows what it makes.',
-      'Stand in the machine’s circle and tap Cook, or tap the sign above it.',
+      'Stand in the machine’s circle and tap Cook, or tap the sign above it and your chef walks there.',
       'A machine cooks one dish at a time. Covered machines unlock when you reach the level shown.',
       'Watch the dish come together step by step on the machine. The ring under the sign is the timer.',
     ],

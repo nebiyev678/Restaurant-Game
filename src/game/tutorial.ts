@@ -95,8 +95,8 @@ export const GUIDE_STEPS: GuideStep[] = [
     icon: '🔥',
     title: 'Cook the dish',
     body: {
-      touch: 'Each dish has its own machine. Walk to the machine under the arrow, stand in its circle and tap Cook. Tapping the sign above a machine works too.',
-      desktop: 'Each dish has its own machine. Walk to the machine under the arrow, stand in its circle and press Space (or click Cook). Clicking the sign above a machine works too.',
+      touch: 'Each dish has its own machine. Walk to the machine under the arrow, stand in its circle and tap Cook. Or tap the sign above a machine: your chef walks there for you.',
+      desktop: 'Each dish has its own machine. Walk to the machine under the arrow, stand in its circle and press Space (or click Cook). Or click the sign above a machine: your chef walks there for you.',
     },
     advance: 'cook',
     target: 'station',

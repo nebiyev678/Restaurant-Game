@@ -26,7 +26,9 @@ async function waitFor(page, fn, ms = 30000, arg) { const end = Date.now() + ms;
   await page.evaluate(() => { window.__simSteps = 1; });
   const cash1 = (await L.state(page)).cash, jobs1 = await page.evaluate(() => window.__eng.cookJobs.size);
   await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => /waiting/.test(b.getAttribute('aria-label') || ''))?.click());
-  await L.sleep(700);
+  // Tapping a machine sign from afar walks the chef into its circle first, then the cooking window opens
+  await waitFor(page, () => [...document.querySelectorAll('button')].some((b) => /^Quick Cook/.test(b.innerText.trim())), 12000);
+  await L.sleep(300);
   const taps = await page.evaluate(() => { let n = 0; for (let i = 0; i < 25; i++) { const q = [...document.querySelectorAll('button')].find((b) => /^Quick Cook/.test(b.innerText.trim())); if (q) { q.click(); n++; } } return n; });
   await L.sleep(800);
   const cash1b = (await L.state(page)).cash, jobs1b = await page.evaluate(() => window.__eng.cookJobs.size);

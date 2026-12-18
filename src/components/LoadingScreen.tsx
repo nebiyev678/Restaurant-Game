@@ -56,6 +56,9 @@ export const LoadingScreen: React.FC<Props> = ({ done, leaving }) => {
         <p className="rg-load__subtitle">Chef to Millionaire</p>
       </header>
 
+      {/* Plain flow in portrait; ticket and tip side by side on short landscape screens */}
+      <div className="rg-load__row">
+      <div className="rg-load__order">
       <div className="rg-load__slot" aria-hidden />
       <section className="rg-load__ticket">
         <div className="rg-load__ticket-head">
@@ -84,10 +87,12 @@ export const LoadingScreen: React.FC<Props> = ({ done, leaving }) => {
           <span>{pct}%</span>
         </div>
       </section>
+      </div>
 
       <p className="rg-load__tip" key={tip}>
         {TIPS[tip]}
       </p>
+      </div>
     </div>
   );
 };

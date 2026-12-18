@@ -1,11 +1,13 @@
 import React, { useEffect } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { isTouchDevice } from '../game/mobile';
 
 interface TitleScreenProps {
   hasSavedCareer: boolean;
   savedLevel: number;
-  savedWealth: number;
+  /** Restaurant cash, the same number as the money counter in the game. */
+  savedCash: number;
   onStart: () => void;
   onResetAndStart: () => void;
   /** Off while a dialog is open over the title, so Enter doesn't start the game behind it. */
@@ -15,11 +17,12 @@ interface TitleScreenProps {
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   hasSavedCareer,
   savedLevel,
-  savedWealth,
+  savedCash,
   onStart,
   onResetAndStart,
   keysEnabled = true,
 }) => {
+  const [isTouch] = React.useState(isTouchDevice);
   useEffect(() => {
     if (!keysEnabled) return;
     const onKey = (e: KeyboardEvent) => {
@@ -80,7 +83,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           >
             <Play className="w-5 h-5 fill-current" />
             {hasSavedCareer
-              ? `Continue Career · Lv ${savedLevel} ($${savedWealth.toLocaleString()})`
+              ? `Continue Career · Lv ${savedLevel} ($${savedCash.toLocaleString()})`
               : 'Start Culinary Career'}
           </button>
 
@@ -98,7 +101,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <p className="text-xs sm:text-sm text-slate-300 font-medium tracking-wide">
-          WASD / Joystick Move · Tap Floor to Walk · E / Space Interact · Drag to Orbit · Esc Pause
+          {isTouch
+            ? 'Joystick or Tap Floor to Walk · Tap Buttons to Cook & Serve · Drag to Turn · Pinch to Zoom'
+            : 'WASD / Click Floor to Walk · E / Space Interact · Drag to Orbit · Esc Pause'}
         </p>
       </div>
     </div>
