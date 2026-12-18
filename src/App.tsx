@@ -413,20 +413,30 @@ export default function App() {
     bubbleStartPos.current.set(id, { x: sx, y: sy });
     let cb = bubbleRefCallbacks.current.get(id);
     if (!cb) {
+      // The element this callback attached. A callback keeps its identity for its id (old ones were
+      // deleted on detach, so every render handed React a new one and the bubble was re-registered),
+      // and on detach it only forgets its own element: the bubble shown for this id now may already
+      // be a newer element. Losing track of a mounted bubble left it unpositioned in the top-left corner.
+      let mine: HTMLElement | null = null;
       cb = (el: HTMLElement | null) => {
         if (el) {
-          const anchor = bubbleAnchors.current.get(id);
-          const live = anchor && engineRef.current ? engineRef.current.projectWorld(anchor.x, anchor.y, anchor.z) : null;
-          const p = live ?? bubbleStartPos.current.get(id);
-          if (p && !el.style.transform) {
-            const off = bubbleOffsetsRef.current.get(id) ?? 0;
-            el.style.transform = `translate3d(${p.x.toFixed(2)}px, ${(p.y + off).toFixed(2)}px, 0) translate(-50%, -100%)`;
-          }
+          mine = el;
           bubbleEls.current.set(id, el);
+          if (!el.style.transform) {
+            const anchor = bubbleAnchors.current.get(id);
+            const live = anchor && engineRef.current ? engineRef.current.projectWorld(anchor.x, anchor.y, anchor.z) : null;
+            const p = live ?? bubbleStartPos.current.get(id);
+            if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+              const off = bubbleOffsetsRef.current.get(id) ?? 0;
+              el.style.transform = `translate3d(${snapPx(p.x)}px, ${snapPx(p.y + off)}px, 0) translate(-50%, -100%)`;
+            } else {
+              // No position yet: stay hidden until the frame listener places it (never parked at 0,0)
+              el.style.visibility = 'hidden';
+            }
+          }
         } else {
-          bubbleEls.current.delete(id);
-          bubbleRefCallbacks.current.delete(id);
-          bubbleStartPos.current.delete(id);
+          if (mine && bubbleEls.current.get(id) === mine) bubbleEls.current.delete(id);
+          mine = null;
         }
       };
       bubbleRefCallbacks.current.set(id, cb);
@@ -826,17 +836,36 @@ export default function App() {
     const ORDER_HYS = 14;
     engine.setFrameListener((dt: number) => {
       frame++;
+      if (frame % 120 === 0) {
+        // Ref callbacks are kept per id while the bubble exists; drop those of bubbles that are gone
+        for (const id of bubbleRefCallbacks.current.keys()) {
+          if (!bubbleEls.current.has(id) && !bubbleAnchors.current.has(id)) {
+            bubbleRefCallbacks.current.delete(id);
+            bubbleStartPos.current.delete(id);
+          }
+        }
+        for (const id of offsets.keys()) {
+          if (!bubbleEls.current.has(id)) {
+            offsets.delete(id);
+            sizes.delete(id);
+            wasStacked.delete(id);
+            signOrder.delete(id);
+          }
+        }
+      }
       const signs: SignItem[] = [];
       bubbleEls.current.forEach((el, id) => {
         const a = bubbleAnchors.current.get(id);
         if (!a) return;
         const p = engine.projectWorld(a.x, a.y, a.z);
-        if (prevVis.get(el) !== p.visible) {
-          prevVis.set(el, p.visible);
-          el.style.visibility = p.visible ? '' : 'hidden';
+        const shown = p.visible && Number.isFinite(p.x) && Number.isFinite(p.y);
+        if (prevVis.get(el) !== shown) {
+          prevVis.set(el, shown);
+          el.style.visibility = shown ? '' : 'hidden';
         }
+        if (!shown) return;
         const prio = el.dataset.declutter;
-        if (prio !== undefined && p.visible) {
+        if (prio !== undefined) {
           if (!watched.has(el)) {
             watched.add(el);
             el.dataset.signId = id;
@@ -847,7 +876,7 @@ export default function App() {
           signs.push({ el, id, x: p.x, y: p.y, w: sz.w, h: sz.h, prio: Number(prio) });
           return;
         }
-        const tx = `translate3d(${p.x.toFixed(2)}px, ${p.y.toFixed(2)}px, 0) translate(-50%, -100%)`;
+        const tx = `translate3d(${snapPx(p.x)}px, ${snapPx(p.y)}px, 0) translate(-50%, -100%)`;
         if (prevTransforms.get(el) !== tx) {
           prevTransforms.set(el, tx);
           el.style.transform = tx;
@@ -902,7 +931,7 @@ export default function App() {
         offsets.set(s.id, off);
         // Reserve the settled spot so neighbours don't chase a moving target
         placed.push({ l, r, t: s.y + target - s.h, b: s.y + target });
-        const tx = `translate3d(${s.x.toFixed(2)}px, ${(s.y + off).toFixed(2)}px, 0) translate(-50%, -100%)`;
+        const tx = `translate3d(${snapPx(s.x)}px, ${snapPx(s.y + off)}px, 0) translate(-50%, -100%)`;
         if (prevTransforms.get(s.el) !== tx) {
           prevTransforms.set(s.el, tx);
           s.el.style.transform = tx;
@@ -911,16 +940,6 @@ export default function App() {
         if (prevStems.get(s.el) !== stem) {
           prevStems.set(s.el, stem);
           s.el.style.setProperty('--stem', stem);
-        }
-      }
-      if (frame % 120 === 0) {
-        for (const id of offsets.keys()) {
-          if (!bubbleEls.current.has(id)) {
-            offsets.delete(id);
-            sizes.delete(id);
-            wasStacked.delete(id);
-            signOrder.delete(id);
-          }
         }
       }
     });
@@ -3302,6 +3321,16 @@ function NextActionPill({ action, onGo, compact }: { action: NextAction; onGo: (
 // rest of the app doesn't re-render ~18 times a second along with them.
 // ---------------------------------------------------------------------------
 type EngineRef = React.MutableRefObject<RestaurantWorldEngine | null>;
+
+/**
+ * A screen position rounded to whole device pixels. Icons that glide with the camera were drawn at a
+ * new sub-pixel offset every frame, so phones re-sampled their pictures each frame: they shimmered and
+ * looked like they were trembling while the camera turned.
+ */
+function snapPx(v: number): string {
+  const dpr = window.devicePixelRatio || 1;
+  return (Math.round(v * dpr) / dpr).toFixed(2);
+}
 
 /** 3D-anchored bubbles: machine signs, order bubbles and dirty-table markers (positioned per frame by App). */
 const WorldBubbles = memo(function WorldBubbles({
