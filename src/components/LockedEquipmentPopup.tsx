@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Check, Clock, Coins, Lock, Sparkles, TrendingUp, X } from 'lucide-react';
 import { RECIPE_LIST, SPECIALTY_LINES, STATION_INFO } from '../game/data';
 import { CUISINES } from '../game/cuisines';
@@ -31,8 +31,19 @@ export const LockedEquipmentPopup: React.FC<Props> = ({ station, save, onUnlock,
   const canUnlock = levelOk && lineOk && cashOk;
   const profit = first.sellPrice - first.ingredientCost;
 
+  const backdropDownRef = useRef(false);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 p-3" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 p-3"
+      onPointerDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) onClose();
+        backdropDownRef.current = false;
+      }}
+    >
       <div
         role="dialog"
         aria-label={`${STATION_INFO[station].name} is locked`}

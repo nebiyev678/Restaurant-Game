@@ -27,6 +27,7 @@ import { createShopBuilding, placeShopColliders } from './shopBuildings';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { sound } from './audio';
 import { QUALITY_PRESETS, ResolvedQuality, isTouchDevice } from './mobile';
+import { HudSafeBounds, WorldBadgeData, WorldHudBadges } from './worldHudBadges';
 import { ParkingTraffic } from './parking';
 import { CUISINES, getAlbumPriceMult, getMenuRecipes, getNextCuisine } from './cuisines';
 import { createCuisineDecor } from './cuisineDecor';
@@ -640,6 +641,8 @@ export class RestaurantWorldEngine {
   private fpsAccum = 0;
   private fpsFrames = 0;
   private slowWindows = 0;
+  private hudBadges!: WorldHudBadges;
+  private suppressClickUntil = 0;
 
   /** Loading screen hooks: resolve when the chef model and the food models have loaded (or failed). */
   public chefReady: Promise<void> = Promise.resolve();
@@ -1324,6 +1327,18 @@ export class RestaurantWorldEngine {
     this.frameListener = fn;
   }
 
+  public setHudSafeBounds(bounds: HudSafeBounds) {
+    this.hudBadges?.setSafeBounds(bounds);
+  }
+
+  public setHudCompact(compact: boolean) {
+    this.hudBadges?.setCompact(compact);
+  }
+
+  public setHudBadgesVisible(visible: boolean) {
+    this.hudBadges?.setVisible(visible);
+  }
+
   /** Projects a world point to screen pixels using the camera of the frame just rendered. */
   public projectWorld(x: number, y: number, z: number) {
     return this.projectToScreen(x, y, z);
@@ -1402,6 +1417,7 @@ export class RestaurantWorldEngine {
     }
 
     this.container.appendChild(this.renderer.domElement);
+    this.hudBadges = new WorldHudBadges(width, height, window.devicePixelRatio || 1);
 
     // Mandatory studio environment map via RoomEnvironment
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -3418,7 +3434,13 @@ export class RestaurantWorldEngine {
         this.designPointerMove(e);
         return;
       }
-      if (!activePointers.has(e.pointerId)) return;
+      if (!activePointers.has(e.pointerId)) {
+        if (!this.isTouch && !this.draggingCam && !this.titleMode && !this.paused && e.pointerType === 'mouse') {
+          const hit = this.hudBadges.hitTest(e.clientX, e.clientY, dom.getBoundingClientRect(), 2);
+          dom.style.cursor = hit ? 'pointer' : '';
+        }
+        return;
+      }
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (activePointers.size >= 2 && !this.titleMode) {
@@ -3466,7 +3488,7 @@ export class RestaurantWorldEngine {
       const wasCamPointer = e.pointerId === camPointerId;
       activePointers.delete(e.pointerId);
 
-      if (wasCamPointer && this.draggingCam && !this.pointerMoved && !this.titleMode && !this.paused) {
+      if (e.type === 'pointerup' && wasCamPointer && this.draggingCam && !this.pointerMoved && !this.titleMode && !this.paused) {
         this.handleCanvasTap(e.clientX, e.clientY);
       }
 
@@ -3501,6 +3523,7 @@ export class RestaurantWorldEngine {
       this.renderer.setSize(w, h);
       this.postFx?.setSize(w, h);
       this.renderer.setPixelRatio(this.currentPixelRatio());
+      this.hudBadges.setSize(w, h, window.devicePixelRatio || 1);
     };
 
     const onContextLost = (e: Event) => {
@@ -3527,8 +3550,27 @@ export class RestaurantWorldEngine {
         this.postFx = new PostFx(this.renderer, this.scene, this.camera, level);
       }
       onResize();
+      this.hudBadges.onContextRestored();
       if (!this.isSoftwareGl) {
         this.renderer.compile(this.scene, this.camera);
+      }
+    };
+
+    // Prevent the synthetic click that follows pointerup on mobile browsers from
+    // hitting a newly mounted modal backdrop (e.g. closing LockedEquipmentPopup
+    // right as it opens). Any fresh pointerdown clears suppression immediately so
+    // fast real taps on the modal are never swallowed.
+    const onCapturePointerDown = () => {
+      if (this.suppressClickUntil > 0) this.suppressClickUntil = 0;
+    };
+    const onCaptureClick = (e: MouseEvent) => {
+      if (this.suppressClickUntil > 0) {
+        const active = performance.now() < this.suppressClickUntil;
+        this.suppressClickUntil = 0;
+        if (active) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
       }
     };
 
@@ -3536,6 +3578,8 @@ export class RestaurantWorldEngine {
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     window.addEventListener('resize', onResize);
+    window.addEventListener('pointerdown', onCapturePointerDown, true);
+    window.addEventListener('click', onCaptureClick, true);
     dom.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
@@ -3549,6 +3593,8 @@ export class RestaurantWorldEngine {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('pointerdown', onCapturePointerDown, true);
+      window.removeEventListener('click', onCaptureClick, true);
       dom.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
@@ -3623,6 +3669,27 @@ export class RestaurantWorldEngine {
 
   private handleCanvasTap(clientX: number, clientY: number) {
     const rect = this.renderer.domElement.getBoundingClientRect();
+    // Check in-scene floating dish icons & machine signs first
+    const badge = this.hudBadges.hitTest(clientX, clientY, rect, this.isTouch ? 8 : 2);
+    if (badge) {
+      if (badge.kind === 'station' && badge.stationType) {
+        if (badge.locked) {
+          sound.playClick();
+          this.suppressClickUntil = performance.now() + 500;
+          this.callbacks.onLockedEquipmentTap?.(badge.stationType);
+        } else {
+          this.suppressClickUntil = performance.now() + 500;
+          this.openCookAtStation(badge.stationType);
+        }
+      } else if (badge.kind === 'dirty' && badge.tableId !== undefined) {
+        this.walkToTable(badge.tableId);
+      } else if (badge.orderId) {
+        this.suppressClickUntil = performance.now() + 500;
+        this.openCookForOrder(badge.orderId);
+      }
+      return;
+    }
+
     _rayMouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _rayMouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
@@ -3632,6 +3699,7 @@ export class RestaurantWorldEngine {
     const locked = this.pickLockedPreview();
     if (locked) {
       sound.playClick();
+      this.suppressClickUntil = performance.now() + 500;
       this.callbacks.onLockedEquipmentTap?.(locked);
       return;
     }
@@ -3822,9 +3890,10 @@ export class RestaurantWorldEngine {
   }
 
   public openCookForOrder(orderId: string) {
-    const order = this.orders.find((o) => o.id === orderId);
+    const order = this.orders.find((o) => o.id === orderId && o.status === 'waiting');
     if (!order) return;
-    const def = RECIPES[order.recipeId];
+    const nextRecipe = order.remaining[0] ?? order.recipeId;
+    const def = RECIPES[nextRecipe];
     this.callbacks.onCookRequested(def.station, order);
   }
 
@@ -3835,9 +3904,7 @@ export class RestaurantWorldEngine {
     if (prompt.actionType === 'cook_station' && prompt.stationType) {
       if (this.tapPerfect(prompt.stationType)) return;
       const matchingOrder =
-        this.orders.find((o) => this.remainingAtStation(o, prompt.stationType!)) ??
-        this.orders.find((o) => o.status === 'waiting') ??
-        null;
+        this.orders.find((o) => this.remainingAtStation(o, prompt.stationType!)) ?? null;
       this.callbacks.onCookRequested(prompt.stationType, matchingOrder);
     } else if (prompt.actionType === 'serve_table' && prompt.tableId !== undefined) {
       this.serveTableByPlayer(prompt.tableId);
@@ -4801,6 +4868,8 @@ export class RestaurantWorldEngine {
       }
       if (this.postFx) this.postFx.render(dt);
       else this.renderer.render(this.scene, this.camera);
+      this.hudBadges.update(dt, this.camera);
+      this.hudBadges.render(this.renderer);
       this.frameListener?.(dt);
 
       if (this.isSoftwareGl) {
@@ -6717,6 +6786,46 @@ export class RestaurantWorldEngine {
       }
     }
 
+    // Feed in-scene WebGL floating badges (zero-lag same-frame rendering & unified decluttering)
+    const saveNow = this.saveRef.current;
+    const activeStations = bubbles.filter((b) => b.kind === 'station' && !b.locked).length;
+    const badgeList: WorldBadgeData[] = [];
+    for (const b of bubbles) {
+      if (!b.anchor) continue;
+      const showLocked =
+        !b.locked ||
+        (saveNow.restaurantLevel >= (b.unlockLevel ?? 1) && !b.unlockNeedsLine && saveNow.restaurantCash >= (b.unlockCost ?? 0));
+      badgeList.push({
+        id: b.id,
+        kind: b.kind,
+        anchor: b.anchor,
+        label: b.label,
+        recipeId: b.recipeId,
+        recipeIds: b.recipeIds,
+        patience: b.patience,
+        archetype: b.archetype,
+        tableId: b.tableId,
+        orderId: b.orderId,
+        stationType: b.stationType,
+        pendingCount: b.pendingCount,
+        pendingRecipeIds: b.pendingRecipeIds,
+        near: b.near,
+        cookingRecipeId: b.cookingRecipeId,
+        cookProgress: b.cookProgress,
+        cookReady: b.cookReady,
+        cookSecondsLeft: b.cookSecondsLeft,
+        cookPerfectOpen: b.cookPerfectOpen,
+        cookStars: b.cookStars,
+        locked: b.locked,
+        unlockLevel: b.unlockLevel,
+        unlockCost: b.unlockCost,
+        unlockNeedsLine: b.unlockNeedsLine,
+        showLocked,
+        compactStationChip: activeStations > 3,
+      });
+    }
+    this.hudBadges.setBadges(badgeList);
+
     // Determine player's current city zone
     let zoneLabel = 'City Avenue';
     if (this.playerPos.x < 5.5) zoneLabel = 'Restaurant';
@@ -6761,6 +6870,7 @@ export class RestaurantWorldEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.cleanupListeners();
+    this.hudBadges?.dispose();
     this.postFx?.dispose();
     this.postFx = null;
     this.scene.environment?.dispose();
