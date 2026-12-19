@@ -146,7 +146,6 @@ import {
   EquipmentId,
   FloatingPopup,
   GameScreen,
-  ProjectedBubble,
   RecipeId,
   SaveState,
   SpecialtyLineId,
@@ -399,50 +398,8 @@ export default function App() {
 
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<RestaurantWorldEngine | null>(null);
-
-  // 3D-anchored HUD icons (order bubbles, machine signs) are positioned every rendered
-  // frame by the engine's frame listener, so they never lag behind a moving camera.
-  const bubbleEls = useRef(new Map<string, HTMLElement>());
-  const bubbleAnchors = useRef(new Map<string, { x: number; y: number; z: number }>());
-  const bubbleOffsetsRef = useRef(new Map<string, number>());
-  // Stable ref callback per bubble id (an inline ref would detach/reattach every render)
-  const bubbleRefCallbacks = useRef(new Map<string, (el: HTMLElement | null) => void>());
-  const bubbleStartPos = useRef(new Map<string, { x: number; y: number }>());
-  // Stable (only touches refs) so the memoized bubble layer doesn't re-render because of it
-  const bindBubble = useCallback((id: string, sx: number, sy: number) => {
-    bubbleStartPos.current.set(id, { x: sx, y: sy });
-    let cb = bubbleRefCallbacks.current.get(id);
-    if (!cb) {
-      // The element this callback attached. A callback keeps its identity for its id (old ones were
-      // deleted on detach, so every render handed React a new one and the bubble was re-registered),
-      // and on detach it only forgets its own element: the bubble shown for this id now may already
-      // be a newer element. Losing track of a mounted bubble left it unpositioned in the top-left corner.
-      let mine: HTMLElement | null = null;
-      cb = (el: HTMLElement | null) => {
-        if (el) {
-          mine = el;
-          bubbleEls.current.set(id, el);
-          if (!el.style.transform) {
-            const anchor = bubbleAnchors.current.get(id);
-            const live = anchor && engineRef.current ? engineRef.current.projectWorld(anchor.x, anchor.y, anchor.z) : null;
-            const p = live ?? bubbleStartPos.current.get(id);
-            if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
-              const off = bubbleOffsetsRef.current.get(id) ?? 0;
-              el.style.transform = `translate3d(${snapPx(p.x)}px, ${snapPx(p.y + off)}px, 0) translate(-50%, -100%)`;
-            } else {
-              // No position yet: stay hidden until the frame listener places it (never parked at 0,0)
-              el.style.visibility = 'hidden';
-            }
-          }
-        } else {
-          if (mine && bubbleEls.current.get(id) === mine) bubbleEls.current.delete(id);
-          mine = null;
-        }
-      };
-      bubbleRefCallbacks.current.set(id, cb);
-    }
-    return cb;
-  }, []);
+  const topHudRef = useRef<HTMLDivElement>(null);
+  const bottomHudRef = useRef<HTMLDivElement>(null);
 
   // saveRef is the source of truth and is updated synchronously, so code that reads it right after
   // a commit (the engine, follow-up toasts) never sees a stale save. React state just mirrors it.
@@ -791,164 +748,6 @@ export default function App() {
     expansionsKey,
   ]);
 
-  // World anchors of the 3D-attached bubbles, refreshed with every HUD snapshot
-  useEffect(() => {
-    const sync = () => {
-      const m = bubbleAnchors.current;
-      m.clear();
-      for (const b of hudStore.get().bubbles) if (b.anchor) m.set(b.id, b.anchor);
-    };
-    sync();
-    return hudStore.subscribe(sync);
-  }, [hudStore]);
-
-  useEffect(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    // Machine signs never overlap: each frame they're placed in priority order and a sign that would
-    // cover one already placed floats up above it (smoothly, with a thin stem back to its machine).
-    type SignItem = { el: HTMLElement; id: string; x: number; y: number; w: number; h: number; prio: number };
-    // Sign sizes come from a ResizeObserver, so the per-frame layout never forces a synchronous
-    // reflow (reading offsetWidth after DOM writes stalls the frame on phones)
-    const sizes = new Map<string, { w: number; h: number }>();
-    const watched = new WeakSet<HTMLElement>();
-    const ro =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver((entries) => {
-            for (const en of entries) {
-              const el = en.target as HTMLElement;
-              const id = el.dataset.signId;
-              if (!id) continue;
-              const b = en.borderBoxSize?.[0];
-              sizes.set(id, b ? { w: b.inlineSize, h: b.blockSize } : { w: en.contentRect.width, h: en.contentRect.height });
-            }
-          })
-        : null;
-    const offsets = bubbleOffsetsRef.current;
-    const wasStacked = new Set<string>();
-    const signOrder = new Map<string, number>();
-    const prevTransforms = new WeakMap<HTMLElement, string>();
-    const prevStems = new WeakMap<HTMLElement, string>();
-    const prevVis = new WeakMap<HTMLElement, boolean>();
-    let frame = 0;
-    const GAP = 3;
-    const HYS = 5;
-    const ORDER_HYS = 14;
-    engine.setFrameListener((dt: number) => {
-      frame++;
-      if (frame % 120 === 0) {
-        // Ref callbacks are kept per id while the bubble exists; drop those of bubbles that are gone
-        for (const id of bubbleRefCallbacks.current.keys()) {
-          if (!bubbleEls.current.has(id) && !bubbleAnchors.current.has(id)) {
-            bubbleRefCallbacks.current.delete(id);
-            bubbleStartPos.current.delete(id);
-          }
-        }
-        for (const id of offsets.keys()) {
-          if (!bubbleEls.current.has(id)) {
-            offsets.delete(id);
-            sizes.delete(id);
-            wasStacked.delete(id);
-            signOrder.delete(id);
-          }
-        }
-      }
-      const signs: SignItem[] = [];
-      bubbleEls.current.forEach((el, id) => {
-        const a = bubbleAnchors.current.get(id);
-        if (!a) return;
-        const p = engine.projectWorld(a.x, a.y, a.z);
-        const shown = p.visible && Number.isFinite(p.x) && Number.isFinite(p.y);
-        if (prevVis.get(el) !== shown) {
-          prevVis.set(el, shown);
-          el.style.visibility = shown ? '' : 'hidden';
-        }
-        if (!shown) return;
-        const prio = el.dataset.declutter;
-        if (prio !== undefined) {
-          if (!watched.has(el)) {
-            watched.add(el);
-            el.dataset.signId = id;
-            if (ro) ro.observe(el);
-            else sizes.set(id, { w: el.offsetWidth, h: el.offsetHeight });
-          }
-          const sz = sizes.get(id) ?? { w: 30, h: 30 };
-          signs.push({ el, id, x: p.x, y: p.y, w: sz.w, h: sz.h, prio: Number(prio) });
-          return;
-        }
-        const tx = `translate3d(${snapPx(p.x)}px, ${snapPx(p.y)}px, 0) translate(-50%, -100%)`;
-        if (prevTransforms.get(el) !== tx) {
-          prevTransforms.set(el, tx);
-          el.style.transform = tx;
-        }
-      });
-      if (!signs.length) return;
-      // Most important first; within the same priority, preserve previous relative order unless
-      // another sign drops >14px lower on screen so rotating the camera never flips stacks abruptly.
-      signs.sort((a, b) => {
-        if (b.prio !== a.prio) return b.prio - a.prio;
-        const ra = signOrder.get(a.id);
-        const rb = signOrder.get(b.id);
-        if (ra !== undefined && rb !== undefined) return ra - rb;
-        if (ra !== undefined) return -1;
-        if (rb !== undefined) return 1;
-        return b.y - a.y || a.id.localeCompare(b.id);
-      });
-      for (let pass = 0; pass < signs.length; pass++) {
-        let swapped = false;
-        for (let i = 0; i < signs.length - 1; i++) {
-          const cur = signs[i];
-          const nxt = signs[i + 1];
-          if (cur.prio === nxt.prio && nxt.y - cur.y > ORDER_HYS) {
-            signs[i] = nxt;
-            signs[i + 1] = cur;
-            swapped = true;
-          }
-        }
-        if (!swapped) break;
-      }
-      for (let i = 0; i < signs.length; i++) signOrder.set(signs[i].id, i);
-      const alpha = dt > 0 ? 1 - Math.exp(-18 * dt) : 1;
-      const placed: { l: number; r: number; t: number; b: number }[] = [];
-      for (const s of signs) {
-        const l = s.x - s.w / 2;
-        const r = s.x + s.w / 2;
-        const pad = wasStacked.has(s.id) ? GAP + HYS : GAP;
-        let b = s.y;
-        let stacked = false;
-        for (let k = 0; k < 8; k++) {
-          const t = b - s.h;
-          const hit = placed.find((q) => l < q.r + pad && r > q.l - pad && t < q.b + pad && b > q.t - pad);
-          if (!hit) break;
-          stacked = true;
-          b = hit.t - GAP;
-        }
-        if (stacked) wasStacked.add(s.id);
-        else wasStacked.delete(s.id);
-        const target = b - s.y;
-        const prev = offsets.get(s.id) ?? target;
-        const off = Math.abs(target - prev) < 0.15 ? target : prev + (target - prev) * alpha;
-        offsets.set(s.id, off);
-        // Reserve the settled spot so neighbours don't chase a moving target
-        placed.push({ l, r, t: s.y + target - s.h, b: s.y + target });
-        const tx = `translate3d(${snapPx(s.x)}px, ${snapPx(s.y + off)}px, 0) translate(-50%, -100%)`;
-        if (prevTransforms.get(s.el) !== tx) {
-          prevTransforms.set(s.el, tx);
-          s.el.style.transform = tx;
-        }
-        const stem = `${Math.max(0, -off).toFixed(1)}px`;
-        if (prevStems.get(s.el) !== stem) {
-          prevStems.set(s.el, stem);
-          s.el.style.setProperty('--stem', stem);
-        }
-      }
-    });
-    return () => {
-      engine.setFrameListener(null);
-      ro?.disconnect();
-    };
-  }, []);
-
   // Graphics quality (Settings → Graphics); 'auto' also lets the engine step down if FPS drops
   useEffect(() => {
     const q = save.graphicsQuality ?? 'auto';
@@ -1266,6 +1065,52 @@ export default function App() {
 
   // --- Recipe Album: cards drop from orders, chests and 3-star days ---
   const [showAlbum, setShowAlbum] = useState(false);
+
+  // Sync layout mode, visibility, and HUD safe-area bands to the in-scene WebGL floating badges
+  const showWorldBadges =
+    screen !== 'title' &&
+    screen !== 'paused' &&
+    !designMode &&
+    drawerTab === 'none' &&
+    !dayReport &&
+    !cookModal &&
+    !showStatus &&
+    !lockedPopup &&
+    !showDailyModal &&
+    !showAlbum &&
+    !showHowTo &&
+    !offlineReward;
+
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setHudCompact(compact);
+    engine.setHudBadgesVisible(showWorldBadges);
+  }, [compact, showWorldBadges]);
+
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const updateBounds = () => {
+      const topEl = topHudRef.current;
+      const botEl = bottomHudRef.current;
+      const vh = window.innerHeight;
+      const top = topEl ? Math.ceil(topEl.getBoundingClientRect().bottom) + 6 : 64;
+      const bottom = botEl ? Math.ceil(Math.max(0, vh - botEl.getBoundingClientRect().top)) + 6 : 84;
+      engine.setHudSafeBounds({ top, bottom, left: 6, right: 6 });
+    };
+    updateBounds();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateBounds) : null;
+    if (ro) {
+      if (topHudRef.current) ro.observe(topHudRef.current);
+      if (bottomHudRef.current) ro.observe(bottomHudRef.current);
+    }
+    window.addEventListener('resize', updateBounds);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateBounds);
+    };
+  }, [compact, screen, designMode, dockCollapsed, hasOrders, showStatus, showNextPill]);
   const [newCards, setNewCards] = useState<AlbumCardDef[]>([]);
   const grantAlbumCards = useCallback(
     (cards: AlbumCardDef[]) => {
@@ -1759,6 +1604,14 @@ export default function App() {
     }
     engineRef.current?.clearHeldDish();
     engineRef.current?.syncDynamicWorld(true);
+    setCookModal(null);
+    setLockedPopup(null);
+    setLockedSheet(null);
+    setShowDailyModal(false);
+    setShowAlbum(false);
+    setShowHowTo(false);
+    setShowStatus(false);
+    setDesignMode(false);
     setDrawerTab('none');
     setScreen('playing');
     showToast('New Career Started', 'Welcome to your street-food bistro!');
@@ -1838,56 +1691,69 @@ export default function App() {
     );
   };
 
-  // Management Action Handlers
+  // Management Action Handlers (all validate inside commitSave against prev to prevent
+  // double-tap duplicate charges, duplicate unlocks, or double-claimed rewards).
   const handleUnlockSpecialtyLine = (lineId: SpecialtyLineId) => {
     const line = SPECIALTY_LINES[lineId];
-    if (
-      save.restaurantLevel < line.requiredLevel ||
-      save.restaurantCash < line.unlockCost ||
-      save.unlockedSpecialtyLines.includes(lineId)
-    ) {
-      return;
-    }
+    let ok = false;
+    commitSave((prev) => {
+      if (
+        prev.restaurantLevel < line.requiredLevel ||
+        prev.restaurantCash < line.unlockCost ||
+        prev.unlockedSpecialtyLines.includes(lineId)
+      ) {
+        return prev;
+      }
+      ok = true;
+      return {
+        ...prev,
+        restaurantCash: prev.restaurantCash - line.unlockCost,
+        unlockedSpecialtyLines: [...prev.unlockedSpecialtyLines, lineId],
+      };
+    });
+    if (!ok) return;
     sound.playUnlock();
-    commitSave((prev) => ({
-      ...prev,
-      restaurantCash: prev.restaurantCash - line.unlockCost,
-      unlockedSpecialtyLines: [...prev.unlockedSpecialtyLines, lineId],
-    }));
     showToast('Specialty Line Unlocked!', `${line.name} is now open in Kitchen.`);
   };
 
   const handleUnlockRecipe = (id: RecipeId) => {
     const def = RECIPES[id];
-    const lineOk = !def.recipeLine || save.unlockedSpecialtyLines.includes(def.recipeLine);
-    if (
-      !lineOk ||
-      save.restaurantLevel < def.requiredLevel ||
-      save.restaurantCash < def.unlockCost ||
-      save.unlockedRecipes.includes(id)
-    ) {
-      return;
-    }
+    let ok = false;
+    commitSave((prev) => {
+      const lineOk = !def.recipeLine || prev.unlockedSpecialtyLines.includes(def.recipeLine);
+      if (
+        !lineOk ||
+        prev.restaurantLevel < def.requiredLevel ||
+        prev.restaurantCash < def.unlockCost ||
+        prev.unlockedRecipes.includes(id)
+      ) {
+        return prev;
+      }
+      ok = true;
+      return {
+        ...prev,
+        restaurantCash: prev.restaurantCash - def.unlockCost,
+        unlockedRecipes: [...prev.unlockedRecipes, id],
+      };
+    });
+    if (!ok) return;
     sound.playUnlock();
-    commitSave((prev) => ({
-      ...prev,
-      restaurantCash: prev.restaurantCash - def.unlockCost,
-      unlockedRecipes: [...prev.unlockedRecipes, id],
-    }));
     showToast('Recipe Unlocked!', `${def.name} added to your menu.`);
   };
 
   const handleBuyOrEquipCafeTheme = (themeId: CafeThemeId) => {
     const theme = CAFE_THEMES.find((t) => t.id === themeId);
     if (!theme) return;
-    const ownedList = save.ownedCafeThemes ?? ['classic_bistro'];
-    const owned = ownedList.includes(themeId);
-    if (!owned && (save.restaurantLevel < theme.requiredLevel || save.restaurantCash < theme.price)) {
-      return;
-    }
-    sound.playThemeApply();
+    let ok = false;
+    let wasOwned = false;
     commitSave((prev) => {
       const prevOwned = prev.ownedCafeThemes ?? ['classic_bistro'];
+      const owned = prevOwned.includes(themeId);
+      if (!owned && (prev.restaurantLevel < theme.requiredLevel || prev.restaurantCash < theme.price)) {
+        return prev;
+      }
+      ok = true;
+      wasOwned = owned;
       return {
         ...prev,
         restaurantCash: owned ? prev.restaurantCash : prev.restaurantCash - theme.price,
@@ -1895,197 +1761,273 @@ export default function App() {
         activeCafeThemeId: themeId,
       };
     });
+    if (!ok) return;
+    sound.playThemeApply();
     showToast(
-      owned ? 'Cafe Theme Applied!' : 'New Cafe Style Unlocked!',
+      wasOwned ? 'Cafe Theme Applied!' : 'New Cafe Style Unlocked!',
       `${theme.name}${theme.tipBonus > 0 ? ` · +${theme.tipBonus}% Tips` : ''}`
     );
   };
 
   const handleUpgradeEquipment = (id: EquipmentId) => {
-    const lv = save.equipmentLevels[id] ?? 1;
     const def = EQUIPMENT_CATALOG[id];
-    const cost = getEquipmentUpgradeCost(id, lv);
-    if (lv >= def.maxLevel || save.restaurantCash < cost) return;
+    let ok = false;
+    commitSave((prev) => {
+      const lv = prev.equipmentLevels[id] ?? 1;
+      const cost = getEquipmentUpgradeCost(id, lv);
+      if (lv >= def.maxLevel || prev.restaurantCash < cost) return prev;
+      ok = true;
+      return {
+        ...prev,
+        restaurantCash: prev.restaurantCash - cost,
+        equipmentLevels: { ...prev.equipmentLevels, [id]: lv + 1 },
+        tutorialStep: prev.tutorialStep === 2 ? 3 : prev.tutorialStep,
+        stats: { ...prev.stats, upgradesBought: prev.stats.upgradesBought + 1 },
+      };
+    });
+    if (!ok) return;
     sound.playLevelUp();
-    commitSave((prev) => ({
-      ...prev,
-      restaurantCash: prev.restaurantCash - cost,
-      equipmentLevels: { ...prev.equipmentLevels, [id]: lv + 1 },
-      tutorialStep: prev.tutorialStep === 2 ? 3 : prev.tutorialStep,
-      stats: { ...prev.stats, upgradesBought: prev.stats.upgradesBought + 1 },
-    }));
   };
 
   const handleHireStaff = (role: StaffRole) => {
     const def = STAFF_CATALOG.find((s) => s.role === role);
     if (!def) return;
-    const count = save.staff.filter((s) => s.role === role).length;
-    const cost = Math.round(def.hireCost * Math.pow(1.35, count));
-    if (save.restaurantCash < cost) return;
+    let hiredName = '';
+    commitSave((prev) => {
+      const count = prev.staff.filter((s) => s.role === role).length;
+      const cost = Math.round(def.hireCost * Math.pow(1.35, count));
+      if (prev.restaurantCash < cost) return prev;
+      hiredName = `${STAFF_FIRST_NAMES[(prev.staff.length + count) % STAFF_FIRST_NAMES.length]} (${def.title.split(' ')[0]})`;
+      return {
+        ...prev,
+        restaurantCash: prev.restaurantCash - cost,
+        staff: [
+          ...prev.staff,
+          {
+            id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            role,
+            name: hiredName,
+            level: 1,
+            xp: 0,
+            speedMultiplier: 1,
+          },
+        ],
+        tutorialStep: prev.tutorialStep === 2 ? 3 : prev.tutorialStep,
+      };
+    });
+    if (!hiredName) return;
     sound.playLevelUp();
-    const name = `${STAFF_FIRST_NAMES[(save.staff.length + count) % STAFF_FIRST_NAMES.length]} (${def.title.split(' ')[0]})`;
-    commitSave((prev) => ({
-      ...prev,
-      restaurantCash: prev.restaurantCash - cost,
-      staff: [
-        ...prev.staff,
-        {
-          id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-          role,
-          name,
-          level: 1,
-          xp: 0,
-          speedMultiplier: 1,
-        },
-      ],
-      tutorialStep: prev.tutorialStep === 2 ? 3 : prev.tutorialStep,
-    }));
-    showToast('Staff Hired!', `${name} is now working in your restaurant.`);
+    showToast('Staff Hired!', `${hiredName} is now working in your restaurant.`);
   };
 
   const handleUpgradeStaff = (staffId: string) => {
-    const member = save.staff.find((s) => s.id === staffId);
-    if (!member || member.level >= STAFF_MAX_LEVEL) return;
-    const cost = getStaffTrainingCost(member.level);
-    if (save.restaurantCash < cost) return;
+    let ok = false;
+    commitSave((prev) => {
+      const member = prev.staff.find((s) => s.id === staffId);
+      if (!member || member.level >= STAFF_MAX_LEVEL) return prev;
+      const cost = getStaffTrainingCost(member.level);
+      if (prev.restaurantCash < cost) return prev;
+      ok = true;
+      return {
+        ...prev,
+        restaurantCash: prev.restaurantCash - cost,
+        staff: prev.staff.map((s) =>
+          s.id === staffId
+            ? { ...s, level: s.level + 1, xp: 0, speedMultiplier: 1 + s.level * 0.14 }
+            : s
+        ),
+      };
+    });
+    if (!ok) return;
     sound.playCash();
-    commitSave((prev) => ({
-      ...prev,
-      restaurantCash: prev.restaurantCash - cost,
-      staff: prev.staff.map((s) =>
-        s.id === staffId
-          ? { ...s, level: s.level + 1, xp: 0, speedMultiplier: 1 + s.level * 0.14 }
-          : s
-      ),
-    }));
   };
 
   const handleBuyOrEquipCloth = (itemId: string) => {
     const item = CLOTHING_CATALOG.find((c) => c.id === itemId);
     if (!item) return;
-    const owned = save.ownedClothes.includes(itemId);
-    if (!owned && save.personalWallet < item.price) return;
+    let ok = false;
+    commitSave((prev) => {
+      const owned = prev.ownedClothes.includes(itemId);
+      if (!owned && prev.personalWallet < item.price) return prev;
+      ok = true;
+      return {
+        ...prev,
+        personalWallet: owned ? prev.personalWallet : prev.personalWallet - item.price,
+        ownedClothes: owned ? prev.ownedClothes : [...prev.ownedClothes, itemId],
+        equippedOutfitId: item.slot === 'outfit' ? itemId : prev.equippedOutfitId,
+        equippedHatId: item.slot === 'hat' ? itemId : prev.equippedHatId,
+        equippedWatchId: item.slot === 'watch' ? itemId : prev.equippedWatchId,
+        tutorialStep: prev.tutorialStep === 3 ? 4 : prev.tutorialStep,
+      };
+    });
+    if (!ok) return;
     sound.playCash();
-    commitSave((prev) => ({
-      ...prev,
-      personalWallet: owned ? prev.personalWallet : prev.personalWallet - item.price,
-      ownedClothes: owned ? prev.ownedClothes : [...prev.ownedClothes, itemId],
-      equippedOutfitId: item.slot === 'outfit' ? itemId : prev.equippedOutfitId,
-      equippedHatId: item.slot === 'hat' ? itemId : prev.equippedHatId,
-      equippedWatchId: item.slot === 'watch' ? itemId : prev.equippedWatchId,
-      tutorialStep: prev.tutorialStep === 3 ? 4 : prev.tutorialStep,
-    }));
   };
 
   const handleBuyOrSelectVehicle = (vehicleId: string) => {
     const car = VEHICLE_CATALOG.find((v) => v.id === vehicleId);
     if (!car) return;
-    const owned = save.ownedVehicles.includes(vehicleId);
-    if (!owned && save.personalWallet < car.price) return;
+    let ok = false;
+    let wasOwned = false;
+    commitSave((prev) => {
+      const owned = prev.ownedVehicles.includes(vehicleId);
+      if (!owned && prev.personalWallet < car.price) return prev;
+      ok = true;
+      wasOwned = owned;
+      return {
+        ...prev,
+        personalWallet: owned ? prev.personalWallet : prev.personalWallet - car.price,
+        ownedVehicles: owned ? prev.ownedVehicles : [...prev.ownedVehicles, vehicleId],
+        activeVehicleId: vehicleId,
+        tutorialStep: prev.tutorialStep === 3 ? 4 : prev.tutorialStep,
+      };
+    });
+    if (!ok) return;
     sound.playEngineStart();
-    commitSave((prev) => ({
-      ...prev,
-      personalWallet: owned ? prev.personalWallet : prev.personalWallet - car.price,
-      ownedVehicles: owned ? prev.ownedVehicles : [...prev.ownedVehicles, vehicleId],
-      activeVehicleId: vehicleId,
-      tutorialStep: prev.tutorialStep === 3 ? 4 : prev.tutorialStep,
-    }));
-    showToast(owned ? 'Vehicle Selected' : 'New Car Purchased!', `${car.name} parked on the avenue.`);
+    showToast(wasOwned ? 'Vehicle Selected' : 'New Car Purchased!', `${car.name} parked on the avenue.`);
   };
 
   const handleBuyOrSelectHouse = (houseId: string) => {
     const house = HOUSE_CATALOG.find((h) => h.id === houseId);
     if (!house) return;
-    const owned = save.ownedHouses.includes(houseId);
-    if (!owned && save.personalWallet < house.price) return;
+    let ok = false;
+    let wasOwned = false;
+    commitSave((prev) => {
+      const owned = prev.ownedHouses.includes(houseId);
+      if (!owned && prev.personalWallet < house.price) return prev;
+      ok = true;
+      wasOwned = owned;
+      return {
+        ...prev,
+        personalWallet: owned ? prev.personalWallet : prev.personalWallet - house.price,
+        ownedHouses: owned ? prev.ownedHouses : [...prev.ownedHouses, houseId],
+        activeHouseId: houseId,
+      };
+    });
+    if (!ok) return;
     sound.playLevelUp();
-    commitSave((prev) => ({
-      ...prev,
-      personalWallet: owned ? prev.personalWallet : prev.personalWallet - house.price,
-      ownedHouses: owned ? prev.ownedHouses : [...prev.ownedHouses, houseId],
-      activeHouseId: houseId,
-    }));
-    showToast(owned ? 'Moved In!' : 'Property Purchased!', house.name);
+    showToast(wasOwned ? 'Moved In!' : 'Property Purchased!', house.name);
   };
 
   const handleBuyFurniture = (furnId: string) => {
     const furn = FURNITURE_CATALOG.find((f) => f.id === furnId);
-    if (!furn || save.ownedFurniture.includes(furnId) || save.personalWallet < furn.price) return;
+    if (!furn) return;
+    let ok = false;
+    commitSave((prev) => {
+      if (prev.ownedFurniture.includes(furnId) || prev.personalWallet < furn.price) return prev;
+      ok = true;
+      return {
+        ...prev,
+        personalWallet: prev.personalWallet - furn.price,
+        ownedFurniture: [...prev.ownedFurniture, furnId],
+      };
+    });
+    if (!ok) return;
     sound.playCash();
-    commitSave((prev) => ({
-      ...prev,
-      personalWallet: prev.personalWallet - furn.price,
-      ownedFurniture: [...prev.ownedFurniture, furnId],
-    }));
     showToast('Furniture Placed!', `${furn.name} added to your 3D residence.`);
   };
 
   const handleWithdrawToWallet = (amount: number) => {
-    if (save.restaurantCash < amount) return;
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    let ok = false;
+    commitSave((prev) => {
+      if (prev.restaurantCash < amount) return prev;
+      ok = true;
+      return {
+        ...prev,
+        restaurantCash: prev.restaurantCash - amount,
+        personalWallet: prev.personalWallet + amount,
+      };
+    });
+    if (!ok) return;
     sound.playCash();
-    commitSave((prev) => ({
-      ...prev,
-      restaurantCash: prev.restaurantCash - amount,
-      personalWallet: prev.personalWallet + amount,
-    }));
     pushPopup(`+$${amount.toLocaleString()} Wallet`, 'sky');
   };
 
   const handleInvestToBusiness = (amount: number) => {
-    if (save.personalWallet < amount) return;
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    let ok = false;
+    commitSave((prev) => {
+      if (prev.personalWallet < amount) return prev;
+      ok = true;
+      return {
+        ...prev,
+        personalWallet: prev.personalWallet - amount,
+        restaurantCash: prev.restaurantCash + amount,
+      };
+    });
+    if (!ok) return;
     sound.playCash();
-    commitSave((prev) => ({
-      ...prev,
-      personalWallet: prev.personalWallet - amount,
-      restaurantCash: prev.restaurantCash + amount,
-    }));
   };
 
   const handleBuyWholesale = () => {
-    if (save.bulkIngredientsDiscount >= 0.35 || save.restaurantCash < 450) return;
+    let ok = false;
+    commitSave((prev) => {
+      if (prev.bulkIngredientsDiscount >= 0.35 || prev.restaurantCash < 450) return prev;
+      ok = true;
+      return {
+        ...prev,
+        restaurantCash: prev.restaurantCash - 450,
+        bulkIngredientsDiscount: Math.min(0.35, Number((prev.bulkIngredientsDiscount + 0.05).toFixed(2))),
+      };
+    });
+    if (!ok) return;
     sound.playCash();
-    commitSave((prev) => ({
-      ...prev,
-      restaurantCash: prev.restaurantCash - 450,
-      bulkIngredientsDiscount: Math.min(0.35, Number((prev.bulkIngredientsDiscount + 0.05).toFixed(2))),
-    }));
   };
 
   const handleBuyFranchise = (franchiseId: string) => {
     const fr = FRANCHISE_CATALOG.find((x) => x.id === franchiseId);
-    if (!fr || save.ownedFranchises.includes(franchiseId) || save.restaurantCash < fr.cost) return;
+    if (!fr) return;
+    let ok = false;
+    commitSave((prev) => {
+      if (prev.ownedFranchises.includes(franchiseId) || prev.restaurantCash < fr.cost) return prev;
+      ok = true;
+      return {
+        ...prev,
+        restaurantCash: prev.restaurantCash - fr.cost,
+        ownedFranchises: [...prev.ownedFranchises, franchiseId],
+      };
+    });
+    if (!ok) return;
     sound.playLevelUp();
-    commitSave((prev) => ({
-      ...prev,
-      restaurantCash: prev.restaurantCash - fr.cost,
-      ownedFranchises: [...prev.ownedFranchises, franchiseId],
-    }));
     showToast('Empire Expanded!', `${fr.name} is now open!`);
   };
 
   const handleClaimMission = (missionId: string) => {
     const m = MISSIONS.find((x) => x.id === missionId);
-    if (!m || save.completedMissions.includes(missionId)) return;
+    if (!m) return;
+    let ok = false;
+    commitSave((prev) => {
+      if (prev.completedMissions.includes(missionId)) return prev;
+      ok = true;
+      return {
+        ...prev,
+        completedMissions: [...prev.completedMissions, missionId],
+        restaurantCash: prev.restaurantCash + m.rewardRestaurantCash,
+        personalWallet: prev.personalWallet + m.rewardPersonalCash,
+        reputation: Math.min(5.0, prev.reputation + m.rewardReputation),
+      };
+    });
+    if (!ok) return;
     sound.playLevelUp();
-    commitSave((prev) => ({
-      ...prev,
-      completedMissions: [...prev.completedMissions, missionId],
-      restaurantCash: prev.restaurantCash + m.rewardRestaurantCash,
-      personalWallet: prev.personalWallet + m.rewardPersonalCash,
-      reputation: Math.min(5.0, prev.reputation + m.rewardReputation),
-    }));
     showToast('Mission Complete!', m.title);
   };
 
   const handleClaimAchievement = (achId: string) => {
     const a = ACHIEVEMENTS.find((x) => x.id === achId);
-    if (!a || save.claimedAchievements.includes(achId)) return;
+    if (!a) return;
+    let ok = false;
+    commitSave((prev) => {
+      if (prev.claimedAchievements.includes(achId)) return prev;
+      ok = true;
+      return {
+        ...prev,
+        claimedAchievements: [...prev.claimedAchievements, achId],
+        personalWallet: prev.personalWallet + a.rewardCash,
+      };
+    });
+    if (!ok) return;
     sound.playLevelUp();
-    commitSave((prev) => ({
-      ...prev,
-      claimedAchievements: [...prev.claimedAchievements, achId],
-      personalWallet: prev.personalWallet + a.rewardCash,
-    }));
     showToast('Achievement Unlocked!', `${a.title} (+$${a.rewardCash.toLocaleString()})`);
   };
 
@@ -2160,17 +2102,6 @@ export default function App() {
             />
           )}
 
-          {/* Projected 3D Order & Clean Bubbles + floating machine signs (subscribes to the HUD itself) */}
-          <WorldBubbles
-            store={hudStore}
-            compact={compact}
-            restaurantLevel={save.restaurantLevel}
-            restaurantCash={save.restaurantCash}
-            engineRef={engineRef}
-            bindBubble={bindBubble}
-            onLockedTap={setLockedPopup}
-          />
-
           {/* Floating Cash Popups */}
           {popups.map((p) => (
             <div
@@ -2193,6 +2124,7 @@ export default function App() {
           {/* Compact phone top stack: status row → order chips → guide tip (never overlapping) */}
           {compact && (
             <div
+              ref={topHudRef}
               className="flex flex-col gap-1.5"
               style={{
                 paddingTop: 'max(0.5rem, env(safe-area-inset-top))',
@@ -2310,6 +2242,7 @@ export default function App() {
           {/* Top Perimeter Status Bar */}
           {!compact && (
           <header
+            ref={topHudRef}
             className="flex items-start justify-between gap-2 p-2.5 sm:px-4 sm:py-3"
             style={{
               paddingTop: 'max(0.625rem, env(safe-area-inset-top))',
@@ -2753,6 +2686,7 @@ export default function App() {
 
           {/* Bottom-Center Collapsible Management Dock */}
           <div
+            ref={bottomHudRef}
             className="fixed left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 max-w-[96vw]"
             style={{ bottom: `calc(${compact ? '0.375rem' : '0.75rem'} + env(safe-area-inset-bottom))` }}
           >
@@ -3201,50 +3135,6 @@ export default function App() {
   );
 }
 
-/** Filled / empty stars for dish quality (1–3). */
-function QualityStars({ stars, dark = false }: { stars: number; dark?: boolean }) {
-  return (
-    <span className="inline-flex tracking-tighter" aria-label={`${stars} of 3 stars`}>
-      {[1, 2, 3].map((i) => (
-        <span key={i} className={i <= stars ? (dark ? 'text-slate-950' : 'text-amber-300') : dark ? 'text-slate-950/30' : 'text-slate-600'}>
-          ★
-        </span>
-      ))}
-    </span>
-  );
-}
-
-/** A busy machine's sign: the dish inside a timer ring, seconds left, stars; "Take!" when done; "TAP!" for a perfect moment. */
-function CookTimerBadge({ bubble: b, compact }: { bubble: ProjectedBubble; compact: boolean }) {
-  const pct = b.cookReady ? 100 : Math.round((b.cookProgress ?? 0) * 100);
-  const size = compact ? 'w-7 h-7' : 'w-8 h-8';
-  const perfect = !b.cookReady && b.cookPerfectOpen;
-  const ring = b.cookReady ? '#fbbf24' : perfect ? '#ffffff' : '#fbbf24';
-  return (
-    <span className={`relative flex flex-col items-center ${b.cookReady || perfect ? 'animate-pulse' : ''}`}>
-      <span
-        className={`relative ${size} rounded-full p-[2.5px] shadow-lg ${b.cookReady ? 'ring-2 ring-amber-200' : perfect ? 'ring-2 ring-white scale-110' : ''}`}
-        style={{ background: `conic-gradient(${ring} ${pct}%, rgba(15,23,42,0.85) 0)` }}
-      >
-        <PreviewThumb kind="recipe" id={b.cookingRecipeId!} alt={RECIPES[b.cookingRecipeId!].name} className="w-full h-full rounded-full bg-slate-900" />
-        {!b.cookReady && !perfect && (
-          <span className="absolute -right-2 -bottom-1 min-w-[18px] px-1 rounded-full bg-slate-950/90 border border-amber-400/60 text-[8px] leading-[13px] font-mono-num font-bold text-amber-200 text-center">
-            {b.cookSecondsLeft ?? 0}s
-          </span>
-        )}
-      </span>
-      {b.cookReady ? (
-        <span className="mt-0.5 rounded-full bg-amber-400 px-1.5 text-[10px] leading-[14px] font-extrabold text-slate-950 whitespace-nowrap shadow">Take!</span>
-      ) : perfect ? (
-        <span className="mt-0.5 rounded-full bg-white px-1.5 text-[10px] leading-[14px] font-extrabold text-slate-950 whitespace-nowrap shadow">TAP!</span>
-      ) : (
-        <span className="mt-px scale-75 origin-top">
-          <QualityStars stars={b.cookStars ?? 1} />
-        </span>
-      )}
-    </span>
-  );
-}
 
 /* Shared HUD look: one surface colour, one border, one radius family, so every chip reads as one system. */
 const HUD_PILL = 'rounded-full bg-slate-950/85 border border-slate-700/70 shadow-md';
@@ -3322,295 +3212,6 @@ function NextActionPill({ action, onGo, compact }: { action: NextAction; onGo: (
 // ---------------------------------------------------------------------------
 type EngineRef = React.MutableRefObject<RestaurantWorldEngine | null>;
 
-/**
- * A screen position rounded to whole device pixels. Icons that glide with the camera were drawn at a
- * new sub-pixel offset every frame, so phones re-sampled their pictures each frame: they shimmered and
- * looked like they were trembling while the camera turned.
- */
-function snapPx(v: number): string {
-  const dpr = window.devicePixelRatio || 1;
-  return (Math.round(v * dpr) / dpr).toFixed(2);
-}
-
-/** 3D-anchored bubbles: machine signs, order bubbles and dirty-table markers (positioned per frame by App). */
-const WorldBubbles = memo(function WorldBubbles({
-  store,
-  compact,
-  restaurantLevel,
-  restaurantCash,
-  engineRef,
-  bindBubble,
-  onLockedTap,
-}: {
-  store: HudStore;
-  compact: boolean;
-  restaurantLevel: number;
-  restaurantCash: number;
-  engineRef: EngineRef;
-  bindBubble: (id: string, sx: number, sy: number) => (el: HTMLElement | null) => void;
-  onLockedTap: (type: StationType) => void;
-}) {
-  const bubbles = useHudSelector(store, (s) => s.bubbles);
-  return (
-    <>
-      {/* Floating machine signs: dish pictures show what each machine makes */}
-      {bubbles
-        .filter((b) => b.kind === 'station' && b.stationType)
-        // Locked machines only show their sign when they can be bought now (the hologram itself is tappable)
-        .filter(
-          (b) =>
-            !b.locked ||
-            (restaurantLevel >= (b.unlockLevel ?? 1) && !b.unlockNeedsLine && restaurantCash >= (b.unlockCost ?? 0))
-        )
-        .map((b, _i, all) => {
-          const pending = b.pendingCount ?? 0;
-          const cooking = !b.locked && b.cookingRecipeId && (b.cookReady || b.cookProgress !== undefined);
-          // Full signs only where they matter; with 4+ machines the rest shrink to a dish chip
-          const activeSigns = all.filter((x) => !x.locked).length;
-          const expanded = b.locked || pending > 0 || !!b.near || activeSigns <= 3;
-          const prio = cooking ? (b.cookReady ? 5 : 4) : pending > 0 ? 3 : b.near ? 2 : b.locked ? 1 : 0;
-          const stem = (
-            <span
-              aria-hidden
-              className="pointer-events-none absolute left-1/2 top-full -translate-x-1/2 w-0.5 rounded-full bg-white/55"
-              style={{ height: 'var(--stem, 0px)' }}
-            />
-          );
-          if (cooking) {
-            // While a machine is busy its sign shrinks to one small round badge: dish, timer ring, stars
-            return (
-              <button
-                key={b.id}
-                onClick={() => {
-                  haptic(HAPTIC.tap);
-                  engineRef.current?.openCookAtStation(b.stationType!);
-                }}
-                aria-label={`${b.label}: ${RECIPES[b.cookingRecipeId!].name} ${
-                  b.cookReady ? 'is ready, step into the circle to take it' : `cooking, ${b.cookSecondsLeft ?? 0} seconds left`
-                }`}
-                ref={bindBubble(b.id, b.screenX, b.screenY)}
-                data-declutter={prio}
-                style={{ left: 0, top: 0, willChange: 'transform' }}
-                className="pointer-events-auto absolute cursor-pointer"
-              >
-                <CookTimerBadge bubble={b} compact={compact} />
-                {stem}
-              </button>
-            );
-          }
-          if (!expanded) {
-            // Idle machine, far from the chef: one round dish chip, the count of dishes it makes
-            const ids = b.recipeIds ?? [];
-            return (
-              <button
-                key={b.id}
-                onClick={() => {
-                  haptic(HAPTIC.tap);
-                  engineRef.current?.openCookAtStation(b.stationType!);
-                }}
-                aria-label={`${b.label}: ${ids.map((id) => RECIPES[id].name).join(', ')}`}
-                ref={bindBubble(b.id, b.screenX, b.screenY)}
-                data-declutter={prio}
-                style={{ left: 0, top: 0, willChange: 'transform' }}
-                className={`pointer-events-auto absolute cursor-pointer rounded-full border border-slate-600/70 bg-slate-950/80 shadow-md p-0.5 ${
-                  compact ? 'w-7 h-7' : 'w-8 h-8'
-                }`}
-              >
-                {ids[0] && <PreviewThumb kind="recipe" id={ids[0]} alt="" className="w-full h-full rounded-full" />}
-                {ids.length > 1 && (
-                  <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-slate-800 border border-slate-500 text-[8px] leading-[13px] font-extrabold text-slate-100 text-center">
-                    {ids.length}
-                  </span>
-                )}
-                {stem}
-              </button>
-            );
-          }
-          const shownIds = pending > 0 && b.pendingRecipeIds?.length ? b.pendingRecipeIds : (b.recipeIds ?? []);
-          return (
-            <button
-              key={b.id}
-              onClick={() => {
-                haptic(HAPTIC.tap);
-                if (b.locked) {
-                  // Locked machine: price, level, benefits and an unlock button
-                  sound.playClick();
-                  onLockedTap(b.stationType!);
-                } else {
-                  engineRef.current?.openCookAtStation(b.stationType!);
-                }
-              }}
-              aria-label={
-                b.locked
-                  ? `Locked machine: ${b.label}. Needs level ${b.unlockLevel}, costs $${(b.unlockCost ?? 0).toLocaleString()}. Tap for details.`
-                  : `${b.label}: ${(b.recipeIds ?? []).map((id) => RECIPES[id].name).join(', ')}${
-                      pending ? `, ${pending} waiting` : ''
-                    }`
-              }
-              ref={bindBubble(b.id, b.screenX, b.screenY)}
-              data-declutter={prio}
-              style={{ left: 0, top: 0, willChange: 'transform' }}
-              className={`pointer-events-auto absolute flex items-center gap-1 rounded-full border shadow-md cursor-pointer ${
-                compact ? 'pl-0.5 pr-1.5 py-0.5' : 'pl-1 pr-2 py-1'
-              } ${
-                b.locked
-                  ? 'bg-slate-950/85 border-sky-400/60'
-                  : pending
-                    ? 'bg-emerald-600/95 border-emerald-300'
-                    : 'bg-slate-950/80 border-slate-600/70'
-              }`}
-            >
-              {b.locked && <Lock className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} text-amber-300 ml-1`} />}
-              <span className={`flex -space-x-1.5 ${b.locked ? 'grayscale opacity-70' : ''}`}>
-                {shownIds.slice(0, 3).map((id) => (
-                  <PreviewThumb
-                    key={id}
-                    kind="recipe"
-                    id={id}
-                    alt={RECIPES[id].name}
-                    locked={b.locked}
-                    className={`${compact ? 'w-5 h-5' : 'w-6 h-6'} rounded-full ring-1 ring-slate-900`}
-                  />
-                ))}
-              </span>
-              <span className={`font-bold text-white whitespace-nowrap ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
-                {b.label}
-              </span>
-              {b.locked && (
-                <span
-                  className={`rounded-full px-1.5 font-extrabold whitespace-nowrap ${compact ? 'text-[9px] leading-[14px]' : 'text-[10px] leading-4'} ${
-                    restaurantLevel < (b.unlockLevel ?? 1)
-                      ? 'bg-slate-700 text-slate-200'
-                      : b.unlockNeedsLine
-                        ? 'bg-fuchsia-500 text-white'
-                        : restaurantCash >= (b.unlockCost ?? 0)
-                          ? 'bg-emerald-400 text-emerald-950'
-                          : 'bg-rose-500/90 text-white'
-                  }`}
-                >
-                  {restaurantLevel < (b.unlockLevel ?? 1)
-                    ? `Lv ${b.unlockLevel} · $${(b.unlockCost ?? 0).toLocaleString()}`
-                    : b.unlockNeedsLine
-                      ? 'Needs specialty'
-                      : `Unlock $${(b.unlockCost ?? 0).toLocaleString()}`}
-                </span>
-              )}
-              {pending > 0 && b.cookProgress === undefined && (
-                <span className="min-w-4 h-4 px-1 rounded-full bg-white text-emerald-700 text-[9px] font-extrabold flex items-center justify-center">
-                  {pending}
-                </span>
-              )}
-              {stem}
-            </button>
-          );
-        })}
-
-      {compact &&
-        bubbles.filter((b) => b.kind !== 'station').map((b) => {
-          const pct = Math.max(0, Math.min(100, b.patience ?? 100));
-          return (
-            <button
-              key={b.id}
-              onClick={() => {
-                if (b.kind === 'dirty' && b.tableId) engineRef.current?.walkToTable(b.tableId);
-                else if (b.orderId) engineRef.current?.openCookForOrder(b.orderId);
-              }}
-              aria-label={b.kind === 'dirty' ? 'Dirty table' : `${b.label} order`}
-              ref={bindBubble(b.id, b.screenX, b.screenY)}
-              style={{
-                left: 0,
-                top: 0,
-                willChange: 'transform',
-                background:
-                  b.kind === 'dirty'
-                    ? '#0f172a'
-                    : `conic-gradient(${patienceColor(pct)} ${pct}%, rgba(30,41,59,0.9) 0)`,
-              }}
-              className="pointer-events-auto absolute w-9 h-9 rounded-full p-[3px] shadow-lg cursor-pointer"
-            >
-              {b.kind === 'dirty' ? (
-                <span className="w-full h-full rounded-full bg-slate-950 border border-amber-400/70 flex items-center justify-center">
-                  <Sparkles className="w-4 h-4 text-amber-300" />
-                </span>
-              ) : (
-                <span className="block w-full h-full rounded-full bg-slate-950 overflow-hidden">
-                  {b.recipeId && (
-                    <PreviewThumb kind="recipe" id={b.recipeId} alt={b.label} className="w-full h-full rounded-full" />
-                  )}
-                </span>
-              )}
-              {b.recipeIds && b.recipeIds.length > 1 && (
-                <span className="absolute -bottom-1 -right-2 flex">
-                  {b.recipeIds.slice(1, 3).map((r, k) => (
-                    <PreviewThumb
-                      key={`${r}_${k}`}
-                      kind="recipe"
-                      id={r}
-                      alt={RECIPES[r].name}
-                      className="w-4 h-4 rounded-full ring-1 ring-slate-900 -ml-1"
-                    />
-                  ))}
-                </span>
-              )}
-              {(b.archetype === 'vip' || b.archetype === 'critic') && (
-                <span
-                  className={`absolute -top-1 -right-1 w-4 h-4 rounded-full border border-slate-950 flex items-center justify-center ${
-                    b.archetype === 'vip' ? 'bg-amber-400' : 'bg-rose-500'
-                  }`}
-                >
-                  <Star className="w-2.5 h-2.5 text-slate-950 fill-slate-950" />
-                </span>
-              )}
-            </button>
-          );
-        })}
-      {!compact && bubbles.filter((b) => b.kind !== 'station').map((b) => (
-        <button
-          key={b.id}
-          onClick={() => {
-            if (b.kind === 'dirty' && b.tableId) {
-              engineRef.current?.walkToTable(b.tableId);
-            } else if (b.orderId) {
-              engineRef.current?.openCookForOrder(b.orderId);
-            }
-          }}
-          ref={bindBubble(b.id, b.screenX, b.screenY)}
-          style={{ left: 0, top: 0, willChange: 'transform' }}
-          className="pointer-events-auto absolute px-2.5 py-1 rounded-xl bg-slate-950/92 border border-slate-700 shadow-lg text-left cursor-pointer hover:border-amber-400 transition-colors"
-        >
-          {b.kind === 'dirty' ? (
-            <span className="text-[11px] font-bold text-amber-300 flex items-center gap-1 whitespace-nowrap">
-              <Sparkles className="w-3 h-3" /> Dirty Table
-            </span>
-          ) : (
-            <div className="min-w-[82px]">
-              <div className="flex items-center justify-between gap-1.5 text-[11px] font-bold text-white whitespace-nowrap">
-                <span>
-                  {b.label}
-                  {b.recipeIds && b.recipeIds.length > 1 ? ` +${b.recipeIds.length - 1}` : ''}
-                </span>
-                {b.archetype === 'vip' && <span className="text-amber-400">VIP</span>}
-                {b.archetype === 'critic' && <span className="text-rose-400">Critic</span>}
-              </div>
-              <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full ${
-                    (b.patience ?? 100) > 50
-                      ? 'bg-emerald-400'
-                      : (b.patience ?? 100) > 25
-                        ? 'bg-amber-400'
-                        : 'bg-rose-500'
-                  }`}
-                  style={{ width: `${Math.max(4, b.patience ?? 100)}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </button>
-      ))}
-    </>
-  );
-});
 
 /** Phone: the row of waiting-order chips under the status bar. */
 const CompactOrderStrip = memo(function CompactOrderStrip({ store, engineRef }: { store: HudStore; engineRef: EngineRef }) {
@@ -3670,7 +3271,7 @@ const DesktopOrderList = memo(function DesktopOrderList({ store, engineRef }: { 
                 {RECIPES[ord.recipeId].name}
                 {ord.items.length > 1 && (
                   <span className="ml-1 text-amber-300">
-                    +{ord.remaining.length - 1} · combo {ord.items.length - ord.remaining.length}/{ord.items.length}
+                    {ord.remaining.length > 1 ? `+${ord.remaining.length - 1} · ` : ''}combo {ord.items.length - ord.remaining.length}/{ord.items.length}
                   </span>
                 )}
               </p>

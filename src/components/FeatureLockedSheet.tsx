@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Lock, X } from 'lucide-react';
 import { FEATURE_UNLOCKS, FeatureId, getXpForNextLevel } from '../game/data';
 
@@ -15,11 +15,18 @@ export const FeatureLockedSheet: React.FC<FeatureLockedSheetProps> = ({ feature,
   const levelsLeft = Math.max(0, f.level - restaurantLevel);
   const levelProgress = Math.min(1, xp / getXpForNextLevel(restaurantLevel));
   const overall = Math.min(1, (restaurantLevel - 1 + levelProgress) / Math.max(1, f.level - 1));
+  const backdropDownRef = useRef(false);
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 px-3"
       style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))', paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}
-      onClick={onClose}
+      onPointerDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) onClose();
+        backdropDownRef.current = false;
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={`${f.title} unlocks at level ${f.level}`}

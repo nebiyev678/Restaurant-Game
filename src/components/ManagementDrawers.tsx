@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CUISINES, CUISINE_ORDER, getPassiveRestaurantIncomePerMin } from '../game/cuisines';
 import {
   Award,
@@ -231,10 +231,18 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
     settings: 'Game Settings & Save',
   };
 
+  const backdropDownRef = useRef(false);
+
   return (
     <div
       className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/70 p-0 sm:p-4"
-      onClick={onClose}
+      onPointerDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) onClose();
+        backdropDownRef.current = false;
+      }}
     >
       <div
         className="w-full max-w-3xl max-h-[82dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-slate-950 border border-slate-700 shadow-2xl overflow-hidden text-slate-50"
