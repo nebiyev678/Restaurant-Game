@@ -21,6 +21,8 @@ export const LockedEquipmentPopup: React.FC<Props> = ({ station, save, onUnlock,
   const recipes = RECIPE_LIST.filter((r) => r.station === station && menu.includes(r.id) && !save.unlockedRecipes.includes(r.id)).sort(
     (a, b) => a.requiredLevel - b.requiredLevel || a.unlockCost - b.unlockCost
   );
+  // Hooks must run on every render, so this sits above the early return (React error #310 otherwise)
+  const backdropDownRef = useRef(false);
   const first = recipes[0];
   if (!first) return null;
   const later = recipes.slice(1, 4);
@@ -30,8 +32,6 @@ export const LockedEquipmentPopup: React.FC<Props> = ({ station, save, onUnlock,
   const cashOk = save.restaurantCash >= first.unlockCost;
   const canUnlock = levelOk && lineOk && cashOk;
   const profit = first.sellPrice - first.ingredientCost;
-
-  const backdropDownRef = useRef(false);
 
   return (
     <div

@@ -22,10 +22,13 @@ async function waitFor(page, fn, ms = 30000, arg) { const end = Date.now() + ms;
   await page.evaluate(() => { window.__simSteps = 3; });
 
   // E1 rapid taps on Quick Cook
-  await waitFor(page, () => [...document.querySelectorAll('button')].some((b) => /waiting/.test(b.getAttribute('aria-label') || '')), 40000);
+  // Machine signs are drawn inside the 3D scene: find one with a waiting order and tap it on screen
+  const waitingSign = () => window.__eng.hudBadges.hitBoxes.find((h) => h.data.kind === 'station' && !h.data.locked && (h.data.pendingCount ?? 0) > 0);
+  await waitFor(page, waitingSign, 40000);
   await page.evaluate(() => { window.__simSteps = 1; });
   const cash1 = (await L.state(page)).cash, jobs1 = await page.evaluate(() => window.__eng.cookJobs.size);
-  await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => /waiting/.test(b.getAttribute('aria-label') || ''))?.click());
+  const sign = await page.evaluate(() => { const h = window.__eng.hudBadges.hitBoxes.find((h) => h.data.kind === 'station' && !h.data.locked && (h.data.pendingCount ?? 0) > 0); const r = window.__eng.renderer.domElement.getBoundingClientRect(); return h && { x: r.left + (h.left + h.right) / 2, y: r.top + (h.top + h.bottom) / 2 }; });
+  if (sign) await page.touchscreen.tap(sign.x, sign.y);
   // Tapping a machine sign from afar walks the chef into its circle first, then the cooking window opens
   await waitFor(page, () => [...document.querySelectorAll('button')].some((b) => /^Quick Cook/.test(b.innerText.trim())), 12000);
   await L.sleep(300);

@@ -186,6 +186,8 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
     }
   }, [activeTab, initialSubTab]);
 
+  // Hooks must run on every render, so this sits above the early return (React error #310 otherwise)
+  const backdropDownRef = useRef(false);
   if (activeTab === 'none') return null;
 
   const tierInfo = getEffectiveTier(save);
@@ -230,8 +232,6 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
     missions: 'Missions & Achievements',
     settings: 'Game Settings & Save',
   };
-
-  const backdropDownRef = useRef(false);
 
   return (
     <div
