@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { isTouchDevice } from '../game/mobile';
 
 interface TitleScreenProps {
   hasSavedCareer: boolean;
@@ -98,7 +99,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <p className="text-xs sm:text-sm text-slate-300 font-medium tracking-wide">
-          WASD / Joystick Move · Tap Floor to Walk · E / Space Interact · Drag to Orbit · Esc Pause
+          {isTouchDevice()
+            ? 'Joystick Move · Tap Floor to Walk · Drag to Orbit'
+            : 'WASD / Joystick Move · Tap Floor to Walk · E / Space Interact · Drag to Orbit · Esc Pause'}
         </p>
       </div>
     </div>
