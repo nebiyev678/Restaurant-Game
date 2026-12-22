@@ -609,6 +609,7 @@ export class RestaurantWorldEngine {
   /** Standing inside a machine's floor circle (outer radius 0.72) collects its finished dish. */
   static readonly STATION_COLLECT_RADIUS = 0.95;
   private staffAgents: SimStaff[] = [];
+  private staffAvoidBaseIdx = 1;
 
   private spawnTimer = 1.5;
   private deliveryTimer = 14;
@@ -3368,8 +3369,7 @@ export class RestaurantWorldEngine {
       if (!existingIds.has(d.id)) {
         const appearance = getStaffAppearance(d.role);
         const mesh = createCharacterModel(appearance);
-        const startPos = new THREE.Vector3(-7.4 + (idx % 3) * 1.15, 0.1, -1.8 + Math.floor(idx / 3) * 1.8);
-        this.resolveNpcStaticColliders(startPos, 0.27);
+        const startPos = this.pickStaffSpawnSpot(d.role, idx);
         startPos.y = this.getGroundHeight(startPos.x, startPos.z);
         mesh.root.position.copy(startPos);
         this.scene.add(mesh.root);
@@ -5021,8 +5021,10 @@ export class RestaurantWorldEngine {
     this.updatePlayerMovement(dt);
 
     // 2. Build shared avoidance snapshot & update Customers + Staff with physics
+    // Rebuild before staff too so customer spawns/removals never shift staff avoidance indices.
     this.rebuildAvoidanceActors();
     this.updateCustomers(dt);
+    this.rebuildAvoidanceActors();
     this.updateStaffAI(dt);
     this.resolveNpcMutualSeparations();
 
@@ -5560,17 +5562,62 @@ export class RestaurantWorldEngine {
       });
     }
 
+    this.staffAvoidBaseIdx = this.avoidanceActors.length;
     for (let i = 0; i < this.staffAgents.length; i++) {
       const s = this.staffAgents[i];
+      const firm = this.isStaffStationedFirm(s);
       this.avoidanceActors.push({
         x: s.mesh.root.position.x,
         z: s.mesh.root.position.z,
-        vx: s.vel.x,
-        vz: s.vel.z,
+        vx: firm ? 0 : s.vel.x,
+        vz: firm ? 0 : s.vel.z,
         radius: 0.27,
-        isFirm: false,
+        isFirm: firm,
       });
     }
+  }
+
+  private isStaffStationedFirm(s: SimStaff): boolean {
+    const pos = s.mesh.root.position;
+    const arrived = Math.hypot(s.targetPos.x - pos.x, s.targetPos.z - pos.z) <= 0.35;
+    if (!arrived) return false;
+    return (
+      (s.role === 'chef' && s.state === 'working') ||
+      s.role === 'cashier' ||
+      ((s.role === 'waiter' || s.role === 'cleaner') && s.state === 'working')
+    );
+  }
+
+  private pickStaffSpawnSpot(role: SimStaff['role'], idx: number): THREE.Vector3 {
+    const px = this.passPos.x + 1.5;
+    const pz = this.passPos.z;
+    const cands: { x: number; z: number }[] = [];
+    if (role === 'cashier') {
+      cands.push({ x: -5.4, z: -4.55 });
+    } else if (role === 'chef') {
+      for (const dz of [-1.2, 0.2, 1.6, -2.6, 3.0]) {
+        for (const dx of [-2.4, -1.5, -3.2]) cands.push({ x: this.passPos.x + dx, z: pz + dz });
+      }
+    }
+    for (const dx of [0, 1.0, 2.0, 3.0]) {
+      for (const dz of [-2.4, -1.2, 0, 1.2, 2.4]) cands.push({ x: px + dx, z: pz + dz });
+    }
+    const open = cands.filter(
+      (c) =>
+        !isPointBlocked(c.x, c.z, 0.3, this.restaurantColliders, this.staticColliders) &&
+        (!this.reachFlood || this.navGrid.canReach(this.reachFlood, c.x, c.z))
+    );
+    const free = open.filter((c) =>
+      this.staffAgents.every(
+        (a) =>
+          Math.hypot(a.mesh.root.position.x - c.x, a.mesh.root.position.z - c.z) >= 0.9 &&
+          Math.hypot(a.targetPos.x - c.x, a.targetPos.z - c.z) >= 0.9
+      )
+    );
+    const pick = free[0] ?? open[idx % Math.max(1, open.length)] ?? { x: px, z: pz - 1.2 };
+    const v = new THREE.Vector3(pick.x, 0.1, pick.z);
+    this.resolveNpcStaticColliders(v, 0.27);
+    return v;
   }
 
   private stepNpcAlongPath(
@@ -5698,36 +5745,41 @@ export class RestaurantWorldEngine {
     }
     for (let i = 0; i < this.staffAgents.length; i++) {
       const s = this.staffAgents[i];
-      activeNpcs.push({ pos: s.mesh.root.position, vel: s.vel, firm: false });
+      activeNpcs.push({ pos: s.mesh.root.position, vel: s.vel, firm: this.isStaffStationedFirm(s) });
     }
 
-    for (let i = 0; i < activeNpcs.length; i++) {
-      const a = activeNpcs[i];
-      for (let j = i + 1; j < activeNpcs.length; j++) {
-        const b = activeNpcs[j];
-        if (a.firm && b.firm) continue;
-        const dx = b.pos.x - a.pos.x;
-        const dz = b.pos.z - a.pos.z;
-        const distSq = dx * dx + dz * dz;
-        if (distSq < minDistSq) {
-          const dist = Math.sqrt(Math.max(distSq, 1e-6));
-          const overlap = minDist - dist;
-          const nx = distSq < 1e-6 ? 1 : dx / dist;
-          const nz = distSq < 1e-6 ? 0 : dz / dist;
-          if (a.firm) {
-            b.pos.x += nx * overlap;
-            b.pos.z += nz * overlap;
-          } else if (b.firm) {
-            a.pos.x -= nx * overlap;
-            a.pos.z -= nz * overlap;
-          } else {
-            a.pos.x -= nx * overlap * 0.5;
-            a.pos.z -= nz * overlap * 0.5;
-            b.pos.x += nx * overlap * 0.5;
-            b.pos.z += nz * overlap * 0.5;
+    for (let iter = 0; iter < 2; iter++) {
+      let moved = false;
+      for (let i = 0; i < activeNpcs.length; i++) {
+        const a = activeNpcs[i];
+        for (let j = i + 1; j < activeNpcs.length; j++) {
+          const b = activeNpcs[j];
+          if (a.firm && b.firm) continue;
+          const dx = b.pos.x - a.pos.x;
+          const dz = b.pos.z - a.pos.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < minDistSq) {
+            const dist = Math.sqrt(Math.max(distSq, 1e-6));
+            const overlap = minDist - dist;
+            const nx = distSq < 1e-6 ? 1 : dx / dist;
+            const nz = distSq < 1e-6 ? 0 : dz / dist;
+            if (a.firm) {
+              b.pos.x += nx * overlap;
+              b.pos.z += nz * overlap;
+            } else if (b.firm) {
+              a.pos.x -= nx * overlap;
+              a.pos.z -= nz * overlap;
+            } else {
+              a.pos.x -= nx * overlap * 0.5;
+              a.pos.z -= nz * overlap * 0.5;
+              b.pos.x += nx * overlap * 0.5;
+              b.pos.z += nz * overlap * 0.5;
+            }
+            moved = true;
           }
         }
       }
+      if (!moved) break;
     }
 
     // Final static obstacle clamp for all walking NPCs so separation never embeds into walls/furniture
@@ -6270,14 +6322,57 @@ export class RestaurantWorldEngine {
     const n = Math.max(0, waiters.indexOf(agent));
     const px = this.passPos.x + 1.6;
     const cands: { x: number; z: number }[] = [];
-    for (const dx of [0, 0.7, 1.4]) for (const dz of [0, -1.2, 1.2, -2.4, 2.4]) cands.push({ x: px + dx, z: this.passPos.z + dz });
+    // Space spots >= 1.0m apart so idle waiters never push against each other's 0.82m personal gap.
+    for (const dx of [0, 1.0, 2.0]) {
+      for (const dz of [0, -1.25, 1.25, -2.5, 2.5]) cands.push({ x: px + dx, z: this.passPos.z + dz });
+    }
     const ok = cands.filter(
       (c) =>
         !isPointBlocked(c.x, c.z, 0.3, this.restaurantColliders) &&
         (!this.reachFlood || this.navGrid.canReach(this.reachFlood, c.x, c.z))
     );
+    const free = ok.filter((c) =>
+      this.staffAgents.every(
+        (a) =>
+          a === agent ||
+          (Math.hypot(a.targetPos.x - c.x, a.targetPos.z - c.z) >= 0.88 &&
+            Math.hypot(a.mesh.root.position.x - c.x, a.mesh.root.position.z - c.z) >= 0.8)
+      )
+    );
+    if (free.length > 0) return free[0];
     const list = ok.length ? ok : cands;
     return list[n % list.length];
+  }
+
+  private chefStandbySpot(agent: SimStaff, doneStation: { type: StationType; mx: number; mz: number }): { x: number; z: number } {
+    const spot = this.workSpot(doneStation);
+    const cands: { x: number; z: number }[] = [];
+    if (doneStation.type === 'bar') {
+      for (const dz of [0.95, 1.8]) {
+        for (const dx of [0, -1.0, 1.0, -2.0, 2.0]) cands.push({ x: spot.x + dx, z: spot.z + dz });
+      }
+    } else {
+      for (const dx of [0.95, 1.85]) {
+        for (const dz of [0, -1.05, 1.05, -2.1, 2.1]) cands.push({ x: spot.x + dx, z: spot.z + dz });
+      }
+    }
+    const ok = cands.filter(
+      (c) =>
+        !isPointBlocked(c.x, c.z, 0.28, this.restaurantColliders) &&
+        (!this.reachFlood || this.navGrid.canReach(this.reachFlood, c.x, c.z))
+    );
+    const free = ok.filter((c) =>
+      this.staffAgents.every(
+        (a) =>
+          a === agent ||
+          (Math.hypot(a.targetPos.x - c.x, a.targetPos.z - c.z) >= 0.88 &&
+            Math.hypot(a.mesh.root.position.x - c.x, a.mesh.root.position.z - c.z) >= 0.8)
+      )
+    );
+    if (free.length > 0) return free[0];
+    const list = ok.length ? ok : cands;
+    const chefs = this.staffAgents.filter((a) => a.role === 'chef');
+    return list[Math.max(0, chefs.indexOf(agent)) % list.length];
   }
 
   private pickTableServiceSpot(agent: SimStaff, tbl: SimTable): { x: number; z: number } {
@@ -6331,8 +6426,7 @@ export class RestaurantWorldEngine {
       }
     }
 
-    const staffBaseIdx =
-      (!this.inVehicle && this.playerCarParts ? 2 : 1) + this.customers.length;
+    const staffBaseIdx = this.staffAvoidBaseIdx;
 
     for (let idx = 0; idx < this.staffAgents.length; idx++) {
       const agent = this.staffAgents[idx];
@@ -6511,11 +6605,8 @@ export class RestaurantWorldEngine {
             // its own standby place along the aisle, so idle cooks don't stand on each other either)
             const doneStation = agent.cookingRecipe ? this.stations.find((s) => s.type === RECIPES[agent.cookingRecipe!].station) : undefined;
             if (doneStation) {
-              const spot = this.workSpot(doneStation);
-              const chefs = this.staffAgents.filter((a) => a.role === 'chef');
-              const lane = (chefs.indexOf(agent) % 3) - 1; // -1, 0, 1
-              if (doneStation.type === 'bar') this.setStaffDestination(agent, spot.x + lane * 0.6, spot.z + 0.75);
-              else this.setStaffDestination(agent, spot.x + 0.75, spot.z + lane * 0.6);
+              const standby = this.chefStandbySpot(agent, doneStation);
+              this.setStaffDestination(agent, standby.x, standby.z);
             }
             agent.cookingRecipe = null;
             agent.targetOrderId = null;
@@ -6641,8 +6732,15 @@ export class RestaurantWorldEngine {
         }
       } else if (agent.role === 'cashier') {
         agent.poseMode = 'locomotion';
-        if (Math.hypot(agent.targetPos.x - -5.5, agent.targetPos.z - -3.48) > 0.3) {
-          this.setStaffDestination(agent, -5.5, -3.48);
+        // Stand just behind the register counter (not inside its collider) facing the dining room.
+        // Give multiple hired cashiers distinct side-by-side slots so they never block each other.
+        const cashiers = this.staffAgents.filter((a) => a.role === 'cashier');
+        const cIdx = Math.max(0, cashiers.indexOf(agent));
+        const offsets = [0, -0.85, 0.85];
+        const cashierX = -5.4 + offsets[cIdx % offsets.length];
+        const cashierZ = -4.55;
+        if (Math.hypot(agent.targetPos.x - cashierX, agent.targetPos.z - cashierZ) > 0.3 && !isPointBlocked(cashierX, cashierZ, 0.27, this.restaurantColliders)) {
+          this.setStaffDestination(agent, cashierX, cashierZ);
         }
         agent.facingYaw = 0; // Face dining room & takeaway queue
         for (const takeOrd of this.orders) {
@@ -6673,7 +6771,7 @@ export class RestaurantWorldEngine {
               [-2.4, 1.15],
               [1.0, -2.3],
               [1.0, 1.15],
-              [4.0, 0],
+              [Math.min(4.0, this.restaurantBounds.maxX - 1.2), 0],
               [-5.4, -2.1],
             ];
             const [mx, mz] = aisleNodes[Math.floor(Math.random() * aisleNodes.length)];
@@ -6855,6 +6953,28 @@ export class RestaurantWorldEngine {
     // Feed in-scene WebGL floating badges (zero-lag same-frame rendering & unified decluttering)
     const saveNow = this.saveRef.current;
     const activeStations = bubbles.filter((b) => b.kind === 'station' && !b.locked).length;
+    let primaryLockedId: string | null = null;
+    let bestLockedCost = Infinity;
+    let bestLockedLevel = Infinity;
+    for (const b of bubbles) {
+      if (!b.anchor || b.kind !== 'station' || !b.locked) continue;
+      const affordable =
+        saveNow.restaurantLevel >= (b.unlockLevel ?? 1) &&
+        !b.unlockNeedsLine &&
+        saveNow.restaurantCash >= (b.unlockCost ?? 0);
+      if (!affordable) continue;
+      const cost = b.unlockCost ?? Infinity;
+      const lvl = b.unlockLevel ?? Infinity;
+      if (
+        cost < bestLockedCost ||
+        (cost === bestLockedCost && lvl < bestLockedLevel) ||
+        (cost === bestLockedCost && lvl === bestLockedLevel && primaryLockedId !== null && b.id.localeCompare(primaryLockedId) < 0)
+      ) {
+        bestLockedCost = cost;
+        bestLockedLevel = lvl;
+        primaryLockedId = b.id;
+      }
+    }
     const badgeList: WorldBadgeData[] = [];
     for (const b of bubbles) {
       if (!b.anchor) continue;
@@ -6887,6 +7007,7 @@ export class RestaurantWorldEngine {
         unlockCost: b.unlockCost,
         unlockNeedsLine: b.unlockNeedsLine,
         showLocked,
+        primaryLocked: b.locked ? b.id === primaryLockedId : false,
         compactStationChip: activeStations > 3,
       });
     }

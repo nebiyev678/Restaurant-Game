@@ -2234,7 +2234,35 @@ export default function App() {
                 </Overlay>
               )}
 
-              <CompactOrderStrip store={hudStore} engineRef={engineRef} />
+              <div className="flex items-start justify-between gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <CompactOrderStrip
+                    store={hudStore}
+                    engineRef={engineRef}
+                    maxVisible={drawerTab === 'none' && !dayReport && !showStatus && guideDone ? 3 : 5}
+                  />
+                </div>
+                {drawerTab === 'none' && !dayReport && !showStatus && (
+                  <div className="shrink-0 flex flex-col items-end gap-1 pointer-events-none">
+                    <StreakMeter store={hudStore} compact={compact} />
+                    {guideDone && (
+                      <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={compact} />
+                    )}
+                    {canOpenNext && nextCuisine && (
+                      <button
+                        onClick={() => {
+                          sound.playClick();
+                          setShowGrandOpening(true);
+                        }}
+                        className="pointer-events-auto flex items-center gap-1 rounded-full bg-indigo-600 border border-indigo-200 text-white font-extrabold shadow-lg animate-pulse cursor-pointer px-2 py-1 text-[10px]"
+                        aria-label={`Open ${nextCuisine.name}`}
+                      >
+                        <span aria-hidden>{nextCuisine.flag}</span> New restaurant!
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
 
             </div>
           )}
@@ -2451,22 +2479,20 @@ export default function App() {
           {/* Compact Top-Left Active Orders Strip */}
           {!compact && <DesktopOrderList store={hudStore} engineRef={engineRef} />}
 
-          {/* Right column: serving streak, next quick goal, dish of the day */}
-          {drawerTab === 'none' && !dayReport && !showStatus && (
+          {/* Right column (desktop/wide screens): serving streak, next quick goal, dish of the day */}
+          {!compact && drawerTab === 'none' && !dayReport && !showStatus && (
             <div
-              className={`fixed z-20 pointer-events-none flex flex-col items-end gap-1 ${compact ? 'right-2' : 'right-4'}`}
-              style={{ top: compact ? 'calc(max(0.5rem, env(safe-area-inset-top)) + 2.9rem)' : '4.5rem' }}
+              className="fixed z-20 pointer-events-none flex flex-col items-end gap-1 right-4"
+              style={{ top: '4.5rem' }}
             >
               {/* Serving streak meter: tips multiply while you keep serving */}
-              <StreakMeter store={hudStore} compact={compact} />
+              <StreakMeter store={hudStore} compact={false} />
               {guideDone && (
-                <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={compact} />
+                <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={false} />
               )}
-              {save.dailySpecial && guideDone && !compact && (
+              {save.dailySpecial && guideDone && (
                 <span
-                  className={`flex items-center gap-1 rounded-full bg-amber-500/90 border border-amber-200 text-slate-950 font-bold shadow ${
-                    compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[10px]'
-                  }`}
+                  className="flex items-center gap-1 rounded-full bg-amber-500/90 border border-amber-200 text-slate-950 font-bold shadow px-2 py-0.5 text-[10px]"
                   aria-label={`Dish of the day: ${RECIPES[save.dailySpecial].name}, plus ${Math.round(DAILY_SPECIAL_BONUS * 100)} percent price`}
                 >
                   <Star className="w-2.5 h-2.5 fill-slate-950" />
@@ -2479,9 +2505,7 @@ export default function App() {
                     sound.playClick();
                     setShowGrandOpening(true);
                   }}
-                  className={`pointer-events-auto flex items-center gap-1 rounded-full bg-indigo-600 border border-indigo-200 text-white font-extrabold shadow-lg animate-pulse cursor-pointer ${
-                    compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
-                  }`}
+                  className="pointer-events-auto flex items-center gap-1 rounded-full bg-indigo-600 border border-indigo-200 text-white font-extrabold shadow-lg animate-pulse cursor-pointer px-3 py-1.5 text-xs"
                   aria-label={`Open ${nextCuisine.name}`}
                 >
                   <span aria-hidden>{nextCuisine.flag}</span> New restaurant!
@@ -3214,19 +3238,27 @@ type EngineRef = React.MutableRefObject<RestaurantWorldEngine | null>;
 
 
 /** Phone: the row of waiting-order chips under the status bar. */
-const CompactOrderStrip = memo(function CompactOrderStrip({ store, engineRef }: { store: HudStore; engineRef: EngineRef }) {
+const CompactOrderStrip = memo(function CompactOrderStrip({
+  store,
+  engineRef,
+  maxVisible = 3,
+}: {
+  store: HudStore;
+  engineRef: EngineRef;
+  maxVisible?: number;
+}) {
   const orders = useHudSelector(store, (s) => s.activeOrders);
   if (orders.length === 0) return null;
   return (
-    <div className="flex items-center gap-1.5">
-      {orders.slice(0, 5).map((ord) => {
+    <div className="flex items-center gap-1 overflow-hidden">
+      {orders.slice(0, maxVisible).map((ord) => {
         const pct = Math.max(0, Math.round((ord.patience / ord.maxPatience) * 100));
         return (
           <button
             key={ord.id}
             onClick={() => engineRef.current?.openCookForOrder(ord.id)}
             aria-label={`${RECIPES[ord.recipeId].name}, ${ord.tableId === -1 ? 'takeaway' : `table ${ord.tableId}`}, ${pct}% patience`}
-            className="pointer-events-auto relative w-11 rounded-lg bg-slate-950/85 border border-slate-700/70 p-0.5 cursor-pointer"
+            className="pointer-events-auto relative shrink-0 w-[2.625rem] rounded-lg bg-slate-950/85 border border-slate-700/70 p-0.5 cursor-pointer"
           >
             <PreviewThumb kind="recipe" id={ord.recipeId} alt={RECIPES[ord.recipeId].name} className="w-full h-8 rounded-md" />
             <span className="absolute top-0.5 left-0.5 px-1 rounded bg-slate-950/80 text-[8px] font-bold text-slate-200 leading-tight">
@@ -3243,9 +3275,9 @@ const CompactOrderStrip = memo(function CompactOrderStrip({ store, engineRef }: 
           </button>
         );
       })}
-      {orders.length > 5 && (
-        <span className="text-[10px] font-bold text-slate-300 bg-slate-950/80 rounded-md px-1.5 py-1">
-          +{orders.length - 5}
+      {orders.length > maxVisible && (
+        <span className="shrink-0 text-[10px] font-bold text-slate-200 bg-slate-950/85 border border-slate-700/70 rounded-md px-1.5 py-1">
+          +{orders.length - maxVisible}
         </span>
       )}
     </div>

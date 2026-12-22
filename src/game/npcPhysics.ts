@@ -492,8 +492,21 @@ export function computeNpcSteering(
     const personalGap = selfRadius + o.radius + (o.isCar ? 0.85 : 0.28);
     if (dist < personalGap) {
       const push = (personalGap - dist) / personalGap;
-      avoidX -= (rx / dist) * push * (o.isCar ? 3.4 : 1.85);
-      avoidZ -= (rz / dist) * push * (o.isCar ? 3.4 : 1.85);
+      const weight = o.isCar ? 3.4 : 1.55;
+      let px = -(rx / dist) * push * weight;
+      let pz = -(rz / dist) * push * weight;
+      const headOn = (rx / dist) * dirX + (rz / dist) * dirZ;
+      if (!o.isCar && headOn > 0.55) {
+        // Slide around obstacles in front instead of pushing directly backward into a dead stop
+        const perpX = -dirZ;
+        const perpZ = dirX;
+        const side = rx * perpX + rz * perpZ;
+        const bias = Math.abs(side) < 0.08 ? 1 : side >= 0 ? -1 : 1;
+        px = px * 0.45 + perpX * bias * push * weight * 1.1;
+        pz = pz * 0.45 + perpZ * bias * push * weight * 1.1;
+      }
+      avoidX += px;
+      avoidZ += pz;
     }
 
     // Predictive time-to-closest-approach along forward heading

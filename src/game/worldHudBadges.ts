@@ -49,6 +49,8 @@ export interface WorldBadgeData {
   unlockNeedsLine?: boolean;
   /** True when the player can currently afford/unlock this locked machine. */
   showLocked?: boolean;
+  /** True for the single highlighted next affordable locked machine. */
+  primaryLocked?: boolean;
   /** Compact sign mode when 4+ active stations exist. */
   compactStationChip?: boolean;
 }
@@ -351,7 +353,7 @@ export class WorldHudBadges {
       }
       const pending = b.pendingCount ?? 0;
       const shownIds = pending > 0 && b.pendingRecipeIds?.length ? b.pendingRecipeIds : recipeIds;
-      return `sf|${c}|${d}|${b.label}|${b.locked ? 1 : 0}|${b.unlockLevel ?? 0}|${b.unlockCost ?? 0}|${b.unlockNeedsLine ? 1 : 0}|${pending}|${shownIds.slice(0, 3).join(',')}|${loadedMask}`;
+      return `sf|${c}|${d}|${b.label}|${b.locked ? 1 : 0}|${b.primaryLocked ? 1 : 0}|${b.unlockLevel ?? 0}|${b.unlockCost ?? 0}|${b.unlockNeedsLine ? 1 : 0}|${pending}|${shownIds.slice(0, 3).join(',')}|${loadedMask}`;
     }
     if (b.kind === 'dirty') {
       return `d|${c}|${d}`;
@@ -439,6 +441,8 @@ export class WorldHudBadges {
 
     const cooking = b.kind === 'station' && !b.locked && b.cookingRecipeId && (b.cookReady || b.cookProgress !== undefined);
     const idleChip = b.kind === 'station' && !b.locked && !cooking && b.compactStationChip && !(b.pendingCount ?? 0) && !b.near;
+    const compactLockedPrimary = b.kind === 'station' && Boolean(b.locked) && compact && Boolean(b.primaryLocked);
+    const compactLockedMini = b.kind === 'station' && Boolean(b.locked) && compact && !b.primaryLocked;
 
     if (cooking) {
       const size = compact ? 30 : 34;
@@ -449,6 +453,15 @@ export class WorldHudBadges {
       const size = compact ? 30 : 34;
       w = size + 6;
       h = size + 4;
+    } else if (compactLockedMini) {
+      w = 34;
+      h = 34;
+    } else if (compactLockedPrimary) {
+      const text = b.unlockNeedsLine ? 'Specialty' : `$${(b.unlockCost ?? 0).toLocaleString()}`;
+      mctx.font = fontBold(9.5);
+      const pillW = Math.ceil(mctx.measureText(text).width) + 10;
+      w = 5 + 12 + 20 + 4 + pillW + 4;
+      h = 26;
     } else if (b.kind === 'station') {
       const pending = b.pendingCount ?? 0;
       const shownIds = pending > 0 && b.pendingRecipeIds?.length ? b.pendingRecipeIds : (b.recipeIds ?? []);
@@ -619,6 +632,75 @@ export class WorldHudBadges {
         ctx.textBaseline = 'middle';
         ctx.fillText(String(ids.length), bx, by + 0.5);
       }
+    } else if (compactLockedMini) {
+      const cx = w / 2;
+      const cy = h / 2;
+      const r = 14.5;
+      const ids = b.recipeIds ?? [];
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.38)';
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetY = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(2,6,23,0.82)';
+      ctx.fill();
+      ctx.restore();
+
+      this.drawCircleThumb(ctx, ids[0], cx, cy, r - 2, undefined, 0, true);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 0.5, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(56,189,248,0.52)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // Corner lock dot
+      const bx = cx - r + 5;
+      const by = cy - r + 5;
+      ctx.beginPath();
+      ctx.arc(bx, by, 6.2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(2,6,23,0.95)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(252,211,77,0.75)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      drawLock(ctx, bx, by + 0.4, 7.2, '#fcd34d');
+    } else if (compactLockedPrimary) {
+      const cy = h / 2;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.42)';
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetY = 2;
+      roundRect(ctx, 0.5, 0.5, w - 1, h - 1, h / 2);
+      ctx.fillStyle = 'rgba(2,6,23,0.9)';
+      ctx.fill();
+      ctx.restore();
+
+      roundRect(ctx, 0.5, 0.5, w - 1, h - 1, h / 2);
+      ctx.strokeStyle = 'rgba(56,189,248,0.78)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      let x = 5;
+      drawLock(ctx, x + 5, cy, 9.5, '#fcd34d');
+      x += 12;
+
+      const thumbId = b.recipeIds?.[0];
+      this.drawCircleThumb(ctx, thumbId, x + 10, cy, 10, '#0f172a', 1.2, true);
+      x += 24;
+
+      const text = b.unlockNeedsLine ? 'Specialty' : `$${(b.unlockCost ?? 0).toLocaleString()}`;
+      ctx.font = fontBold(9.5);
+      const pw = Math.ceil(ctx.measureText(text).width) + 10;
+      const ph = 16;
+      roundRect(ctx, x, cy - ph / 2, pw, ph, ph / 2);
+      ctx.fillStyle = b.unlockNeedsLine ? '#d946ef' : '#34d399';
+      ctx.fill();
+      ctx.fillStyle = b.unlockNeedsLine ? '#ffffff' : '#022c22';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, x + pw / 2, cy + 0.5);
     } else if (b.kind === 'station') {
       const pending = b.pendingCount ?? 0;
       const shownIds = pending > 0 && b.pendingRecipeIds?.length ? b.pendingRecipeIds : (b.recipeIds ?? []);
@@ -951,7 +1033,12 @@ export class WorldHudBadges {
         continue;
       }
 
-      items.push({ slot, data: b, x: sx, y: sy, prio: badgePriority(b), isNew });
+      // Clamp horizontally inside safe bounds so pills never clip past phone edges
+      const minX = safe.left + halfW;
+      const maxX = w - safe.right - halfW;
+      const drawX = minX <= maxX ? Math.max(minX, Math.min(maxX, sx)) : (safe.left + w - safe.right) / 2;
+
+      items.push({ slot, data: b, x: drawX, y: sy, prio: badgePriority(b), isNew });
     }
 
     // Unified declutter pass across machine signs + order bubbles + dirty markers
@@ -993,7 +1080,7 @@ export class WorldHudBadges {
 
       let bY = it.y;
       let stacked = false;
-      for (let k = 0; k < 10; k++) {
+      for (let k = 0; k < 14; k++) {
         const tY = bY - slot.h;
         let hit: { l: number; r: number; t: number; b: number } | undefined;
         for (let j = 0; j < placed.length; j++) {
@@ -1053,10 +1140,14 @@ export class WorldHudBadges {
       }
 
       slot.drawn = true;
-      slot.hitLeft = it.x - slot.w / 2;
-      slot.hitRight = it.x + slot.w / 2;
-      slot.hitTop = drawTop;
-      slot.hitBottom = drawBottom;
+      const hitCenterY = (drawTop + drawBottom) / 2;
+      const minHit = this.compact && it.data.kind === 'station' && it.data.locked ? 42 : 0;
+      const hitHalfW = Math.max(slot.w, minHit) / 2;
+      const hitHalfH = Math.max(slot.h, minHit) / 2;
+      slot.hitLeft = it.x - hitHalfW;
+      slot.hitRight = it.x + hitHalfW;
+      slot.hitTop = hitCenterY - hitHalfH;
+      slot.hitBottom = hitCenterY + hitHalfH;
       this.hitBoxes.push({
         data: it.data,
         left: slot.hitLeft,
