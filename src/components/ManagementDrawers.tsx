@@ -22,6 +22,8 @@ import {
   Wrench,
   X,
   ArrowRightLeft,
+  Coins,
+  Wallet,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { IS_NATIVE_APP, TESTER_TOOLS_ENABLED } from '../platform';
@@ -188,6 +190,8 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
 
   // Hooks must run on every render, so this sits above the early return (React error #310 otherwise)
   const backdropDownRef = useRef(false);
+  // Staff card tapped open to show its details (speed, XP); the rest stay short
+  const [openStaffId, setOpenStaffId] = useState<string | null>(null);
   if (activeTab === 'none') return null;
 
   const tierInfo = getEffectiveTier(save);
@@ -224,14 +228,17 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
   };
 
   const tabTitles: Record<Exclude<DrawerTab, 'none'>, string> = {
-    restaurant: 'Restaurant & Equipment',
-    kitchen: 'Culinary Menu & Recipes',
-    staff: 'Staff Brigade Management',
-    city: 'City World, Bank & Franchises',
-    lifestyle: 'Personal Lifestyle & Assets',
-    missions: 'Missions & Achievements',
-    settings: 'Game Settings & Save',
+    restaurant: 'Restaurant',
+    kitchen: 'Kitchen',
+    staff: 'Staff',
+    city: 'City',
+    lifestyle: 'Shop',
+    missions: 'Missions',
+    settings: 'Settings',
   };
+  // Only the money this menu spends: restaurant cash for the business, the wallet for personal things
+  const showBusinessCash = activeTab === 'restaurant' || activeTab === 'kitchen' || activeTab === 'staff' || activeTab === 'city';
+  const showWallet = activeTab === 'lifestyle' || activeTab === 'city';
 
   return (
     <div
@@ -254,10 +261,20 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
             <h2 className="font-display text-lg sm:text-xl font-bold text-white">
               {tabTitles[activeTab]}
             </h2>
-            <p className="text-xs text-slate-400 font-mono-num">
-              Business: ${save.restaurantCash.toLocaleString()} · Personal: $
-              {save.personalWallet.toLocaleString()}
-            </p>
+            {(showBusinessCash || showWallet) && (
+              <p className="mt-0.5 flex items-center gap-3 text-[13px] font-bold font-mono-num">
+                {showBusinessCash && (
+                  <span className="flex items-center gap-1 text-emerald-300" aria-label="Restaurant cash">
+                    <Coins className="w-3.5 h-3.5" />${save.restaurantCash.toLocaleString()}
+                  </span>
+                )}
+                {showWallet && (
+                  <span className="flex items-center gap-1 text-sky-300" aria-label="Wallet">
+                    <Wallet className="w-3.5 h-3.5" />${save.personalWallet.toLocaleString()}
+                  </span>
+                )}
+              </p>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -335,7 +352,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                         style={{ width: `${Math.min(100, (save.xp / nextXp) * 100)}%` }}
                       />
                     </div>
-                    <div className="grid grid-cols-5 gap-1.5 text-[11px] text-center">
+                    <div className="grid grid-cols-5 gap-1.5 text-xs text-center">
                       {[
                         { lv: 1, label: 'Small Bistro' },
                         { lv: 5, label: 'Growing' },
@@ -380,7 +397,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                               className="h-28 w-full mb-2.5"
                             />
                             {eqId !== 'register' && eqId !== 'decor' && (
-                              <p className="mb-1 text-[10px] font-semibold text-amber-300/90">
+                              <p className="mb-1 text-xs font-semibold text-amber-300/90">
                                 {STAGE_NAMES[equipmentStage(lv)]} look
                                 {(() => {
                                   const next = [2, 4, 6].find((n) => n > lv);
@@ -425,10 +442,10 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                   <div className="rounded-xl bg-slate-900 border border-slate-800 p-3.5 flex items-center justify-between gap-3">
                     <div>
                       <h3 className="font-display text-sm font-bold text-white">
-                        Interior Style &amp; Acoustic Atmosphere
+                        Style &amp; music
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Restyle your 3D walls, floors, furniture &amp; live background music while boosting guest tips.
+                        New walls, floors and music. Guests tip more.
                       </p>
                     </div>
                     <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
@@ -476,12 +493,12 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                                 <div className="flex items-center gap-1.5">
                                   <span className="font-semibold text-sm text-white">{theme.name}</span>
                                   {isActive && (
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-xs font-bold">
                                       Active
                                     </span>
                                   )}
                                 </div>
-                                <p className="text-[11px] font-medium text-amber-300">{theme.subtitle}</p>
+                                <p className="text-xs font-medium text-amber-300">{theme.subtitle}</p>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 {[
@@ -501,7 +518,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
 
                             <p className="text-xs text-slate-400 mb-2 leading-relaxed">{theme.description}</p>
 
-                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
                               <span className="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/40 text-emerald-300 font-semibold">
                                 {theme.tipBonus > 0 ? `+${theme.tipBonus}% Customer Tips` : 'Classic Baseline'}
                               </span>
@@ -562,11 +579,11 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
               {/* Category Filter Bar */}
               <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 overflow-x-auto">
                 {[
-                  { id: 'all', label: 'All Recipes' },
-                  { id: 'classic', label: 'Classic Kitchen' },
-                  { id: 'specialty', label: 'Specialty Station' },
-                  { id: 'desserts', label: 'Desserts Line' },
-                  { id: 'beverages', label: 'Beverages Line' },
+                  { id: 'all', label: 'All' },
+                  { id: 'classic', label: 'Classic' },
+                  { id: 'specialty', label: 'Specialty' },
+                  { id: 'desserts', label: 'Desserts' },
+                  { id: 'beverages', label: 'Drinks' },
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -590,10 +607,10 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                       <Sparkles className="w-4 h-4 text-pink-400 shrink-0" />
                       <div>
                         <h3 className="font-display text-sm font-bold text-white">
-                          Specialty Station · Advanced Recipe Lines
+                          Specialty recipes
                         </h3>
                         <p className="text-xs text-slate-400">
-                          Unlock specialized Desserts &amp; Beverages tracks to craft high-margin recipes.
+                          Desserts and drinks that sell for more.
                         </p>
                       </div>
                     </div>
@@ -645,12 +662,12 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                                 )}
                                 {line.name}
                               </span>
-                              <span className="text-[11px] font-mono-num text-slate-400">
+                              <span className="text-xs font-mono-num text-slate-400">
                                 {lineRecipes.length} recipes
                               </span>
                             </div>
                             <p className="text-xs text-slate-400 mb-1.5">{line.description}</p>
-                            <p className="text-[11px] text-slate-300">
+                            <p className="text-xs text-slate-300">
                               Includes: {lineRecipes.map((x) => x.name).join(' · ')}
                             </p>
                           </div>
@@ -737,7 +754,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                             </span>
                             {r.recipeLine && (
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
+                                className={`px-1.5 py-0.5 rounded text-xs font-bold uppercase shrink-0 ${
                                   r.recipeLine === 'desserts'
                                     ? 'bg-pink-500/20 text-pink-300'
                                     : 'bg-teal-500/20 text-teal-300'
@@ -752,7 +769,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           </span>
                         </div>
                         <p className="text-xs text-slate-400 mb-2">{r.description}</p>
-                        <p className="text-[11px] text-slate-500">
+                        <p className="text-xs text-slate-500">
                           Station: {r.station === 'specialty' ? 'SPECIALTY STATION' : r.station.toUpperCase()} · Unlocks at Level {r.requiredLevel}
                         </p>
                         {unlocked &&
@@ -763,7 +780,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                             const prevAt = tier >= 0 ? MASTERY_TIERS[tier].at : 0;
                             return (
                               <div className="mt-2">
-                                <div className="flex items-center justify-between text-[11px] mb-1">
+                                <div className="flex items-center justify-between text-xs mb-1">
                                   <span className="flex items-center gap-1 font-bold" style={{ color: tier >= 0 ? MASTERY_TIERS[tier].color : '#94a3b8' }}>
                                     <Award className="w-3.5 h-3.5" />
                                     {tier >= 0 ? `${MASTERY_TIERS[tier].name} · +${Math.round(MASTERY_TIERS[tier].bonus * 100)}% price` : 'No medal yet'}
@@ -831,10 +848,10 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                      Active Brigade ({save.staff.length})
+                      Your team ({save.staff.length})
                     </h3>
-                    <span className="text-[11px] font-mono-num text-amber-400">
-                      Payroll ${getTotalDailyPayroll(save.staff).toLocaleString()}/day · paid at midnight
+                    <span className="text-xs font-mono-num text-amber-400" title="Wages are paid at midnight">
+                      Wages ${getTotalDailyPayroll(save.staff).toLocaleString()}/day
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -850,11 +867,23 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           className="rounded-xl bg-slate-900 border border-slate-800 p-3 flex items-center justify-between gap-3"
                         >
                           <PreviewThumb kind="staff" id={s.role} alt={s.name} className="w-14 h-16 shrink-0" />
-                          <div className="min-w-0 flex-1">
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => setOpenStaffId((id) => (id === s.id ? null : s.id))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setOpenStaffId((id) => (id === s.id ? null : s.id));
+                              }
+                            }}
+                            aria-expanded={openStaffId === s.id}
+                            aria-label={`${s.name}, level ${s.level}. Tap for details`}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                          >
                             <p className="text-sm font-bold text-white">{s.name}</p>
                             <p className="text-xs text-slate-400 font-mono-num">
-                              Lv {s.level} · Speed {Math.round((1 + (s.level - 1) * 0.14) * 100)}% · $
-                              {getStaffDailySalary(s)}/day
+                              Lv {s.level} · ${getStaffDailySalary(s)}/day
                             </p>
                             <div
                               className="mt-1.5 h-1.5 rounded-full bg-slate-950 overflow-hidden"
@@ -865,9 +894,13 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                                 style={{ width: `${xpPct}%` }}
                               />
                             </div>
-                            <p className="text-[10px] text-slate-500 mt-0.5 font-mono-num">
-                              {maxed ? 'Fully trained' : `${s.xp ?? 0}/${xpNeed} XP · levels up by working`}
-                            </p>
+                            {openStaffId === s.id && (
+                              <p className="text-xs text-slate-400 mt-1 font-mono-num leading-snug">
+                                Speed {Math.round((1 + (s.level - 1) * 0.14) * 100)}%
+                                <br />
+                                {maxed ? 'Fully trained' : `${s.xp ?? 0}/${xpNeed} XP · levels up by working`}
+                              </p>
+                            )}
                           </div>
                           <button
                             disabled={!canUpg}
@@ -891,7 +924,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
 
               <div className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Hire New Staff (Visible in 3D Restaurant)
+                  Hire staff
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {STAFF_CATALOG.map((st) => {
@@ -920,7 +953,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                             </span>
                           </div>
                           <p className="text-xs text-slate-400 mb-1.5">{st.description}</p>
-                          <p className="text-[11px] font-mono-num text-amber-400">
+                          <p className="text-xs font-mono-num text-amber-400">
                             Salary: ${st.dailySalary}/day · Req Lv {st.requiredLevel}
                           </p>
                         </div>
@@ -1159,13 +1192,13 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                     shot={{ yaw: 0.35, pitch: 0.1, padding: 0.86 }}
                     className="h-64 sm:h-72 rounded-2xl border border-slate-800"
                   >
-                    <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-slate-950/75 px-2 py-1 text-[11px] font-bold text-slate-200">
+                    <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-slate-950/75 px-2 py-1 text-xs font-bold text-slate-200">
                       {changed ? 'Trying on' : 'Your current look'}
                     </div>
                     {changed && (
                       <button
                         onClick={() => setTryOn(null)}
-                        className="absolute top-3 right-3 rounded-md bg-slate-950/80 hover:bg-slate-800 border border-slate-700 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                        className="absolute top-3 right-3 rounded-md bg-slate-950/80 hover:bg-slate-800 border border-slate-700 px-2.5 py-1 text-xs font-bold text-white cursor-pointer"
                       >
                         Reset
                       </button>
@@ -1208,13 +1241,13 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                               alt={item.name}
                               className="h-32 w-full ring-0 group-hover:ring-2 ring-amber-400/70 transition"
                             />
-                            <span className="mt-1 block text-[10px] font-semibold text-amber-300/90">
+                            <span className="mt-1 block text-xs font-semibold text-amber-300/90">
                               Tap to try on
                             </span>
                           </button>
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <span className="font-semibold text-sm text-white">{item.name}</span>
-                            <span className="text-[11px] uppercase tracking-wider text-slate-400">
+                            <span className="text-xs uppercase tracking-wider text-slate-400">
                               {item.slot}
                             </span>
                           </div>
@@ -1271,7 +1304,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                         shot={{ yaw: 0.6, pitch: 0.62, padding: 0.84 }}
                         className="h-60 sm:h-72 rounded-2xl border border-slate-800"
                       >
-                        <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-slate-950/75 px-2 py-1 text-[11px] font-bold text-slate-200">
+                        <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-slate-950/75 px-2 py-1 text-xs font-bold text-slate-200">
                           {shown.name} · {isHome ? 'Your home' : 'Viewing'}
                         </div>
                       </LiveModelViewer>
@@ -1385,7 +1418,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
               <div className="space-y-2.5">
                 <div className="flex items-baseline justify-between gap-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-400">Today's Challenges</h3>
-                  <span className="text-[11px] text-slate-500">New set every day</span>
+                  <span className="text-xs text-slate-500">New set every day</span>
                 </div>
                 {save.dailyChallenges.items.map((c) => {
                   const done = c.progress >= c.target;
@@ -1435,7 +1468,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           className="shrink-0 min-w-[84px] flex flex-col items-end leading-tight"
                           aria-label={`Reward $${c.reward.toLocaleString()} when finished`}
                         >
-                          <span className="text-[10px] uppercase tracking-wider text-slate-500">Reward</span>
+                          <span className="text-xs uppercase tracking-wider text-slate-500">Reward</span>
                           <span className="font-mono-num text-xs font-bold text-amber-300/80">${c.reward.toLocaleString()}</span>
                         </span>
                       )}
@@ -1483,7 +1516,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           </span>
                         </div>
                         <p className="text-xs text-slate-400 mb-1.5">{m.description}</p>
-                        <p className="text-[11px] font-mono-num text-emerald-400">
+                        <p className="text-xs font-mono-num text-emerald-400">
                           Reward: +${m.rewardRestaurantCash} Biz · +${m.rewardPersonalCash} Wallet · +
                           {m.rewardReputation.toFixed(1)} Rep
                         </p>
@@ -1508,7 +1541,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
 
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Milestones &amp; Achievements
+                  Achievements
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {ACHIEVEMENTS.map((a) => {
@@ -1833,7 +1866,7 @@ const TesterTools: React.FC<{
                 );
               })}
             </div>
-            <p className="text-[10px] text-slate-400 mt-1.5">
+            <p className="text-xs text-slate-400 mt-1.5">
               Unlocks every dish on that menu, raises your level to at least the restaurant's level, and sets the earlier
               restaurants as your Food Street places.
             </p>
@@ -1873,14 +1906,14 @@ const RestaurantChainCard: React.FC<{ save: SaveState; onOpenGrandOpening: () =>
     <div className="rounded-2xl border border-indigo-500/40 bg-gradient-to-br from-indigo-950/70 to-slate-900 p-3.5">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">Your restaurant</p>
+          <p className="text-xs font-bold uppercase tracking-wider text-indigo-300">Your restaurant</p>
           <p className="font-display font-extrabold text-white text-base truncate">
             <span className="mr-1">{current.flag}</span>
             {current.name}
           </p>
         </div>
         {passive > 0 && (
-          <span className="shrink-0 rounded-lg bg-emerald-500/15 border border-emerald-400/40 px-2 py-1 text-[10px] font-bold text-emerald-300 font-mono-num">
+          <span className="shrink-0 rounded-lg bg-emerald-500/15 border border-emerald-400/40 px-2 py-1 text-xs font-bold text-emerald-300 font-mono-num">
             +${passive.toLocaleString()}/min from {save.ownedRestaurants.length} old
           </span>
         )}
@@ -1913,7 +1946,7 @@ const RestaurantChainCard: React.FC<{ save: SaveState; onOpenGrandOpening: () =>
       </div>
       {next ? (
         <div className="mt-3 flex items-center justify-between gap-2">
-          <p className="text-[11px] text-slate-300 leading-snug">
+          <p className="text-xs text-slate-300 leading-snug">
             Next: <b className="text-white">{next.flag} {next.name}</b>{' '}
             {ready ? '— ready to open!' : `at restaurant level ${next.requiredLevel} (you are ${save.restaurantLevel})`}
           </p>
@@ -1927,7 +1960,7 @@ const RestaurantChainCard: React.FC<{ save: SaveState; onOpenGrandOpening: () =>
           </button>
         </div>
       ) : (
-        <p className="mt-3 text-[11px] text-emerald-300">You own the whole chain. Keep collecting album cards!</p>
+        <p className="mt-3 text-xs text-emerald-300">You own the whole chain. Keep collecting album cards!</p>
       )}
     </div>
   );
@@ -1969,12 +2002,12 @@ const ExpansionsPanel: React.FC<{ save: SaveState; onBuy: (id: ExpansionId) => v
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="font-display font-bold text-white text-sm leading-tight">{e.name}</p>
-                  <p className="text-[11px] text-slate-400 leading-snug mt-0.5">{e.description}</p>
+                  <p className="text-xs text-slate-400 leading-snug mt-0.5">{e.description}</p>
                 </div>
               </div>
               <ul className="space-y-0.5">
                 {e.effects.map((fx) => (
-                  <li key={fx} className="flex gap-1.5 text-[11px] text-slate-200">
+                  <li key={fx} className="flex gap-1.5 text-xs text-slate-200">
                     <span className="text-emerald-400">+</span>
                     {fx}
                   </li>

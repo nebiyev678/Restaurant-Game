@@ -29,6 +29,7 @@ import {
   Store,
   Palette,
   Trash2,
+  ConciergeBell,
   Users,
   Utensils,
   Vibrate,
@@ -345,6 +346,8 @@ export default function App() {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('none');
   const [drawerSubTab, setDrawerSubTab] = useState<string | undefined>(undefined);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  // Phones: the small "dish in hand" button opens Pass / Throw away
+  const [dishTrayOpen, setDishTrayOpen] = useState(false);
   const [showDailyModal, setShowDailyModal] = useState(false);
   const [todayKey, setTodayKey] = useState(() => getLocalDateKey());
   const autoPromptedDateRef = useRef<string | null>(null);
@@ -373,6 +376,8 @@ export default function App() {
   // The fast-changing parts (bubbles, order list, streak bar, tutorial pointer) subscribe on their own.
   const [hudStore] = useState(() => createHudStore(INITIAL_HUD));
   const heldRecipe = useHudSelector(hudStore, (s) => s.heldRecipe);
+  // A new dish (or none) closes the Pass / Throw away choice
+  useEffect(() => setDishTrayOpen(false), [heldRecipe]);
   const inVehicle = useHudSelector(hudStore, (s) => s.inVehicle);
   const playerZoneLabel = useHudSelector(hudStore, (s) => s.playerZoneLabel);
   const nearbyPrompt = useHudSelector(hudStore, (s) => s.nearbyPrompt, shallowEqual);
@@ -1328,23 +1333,36 @@ export default function App() {
   }, [commitSave, showToast]);
 
   const claimableChallenges = countClaimableChallenges(save.dailyChallenges);
+  // Only one NEW badge in the dock at a time: the most recently unlocked menu not opened yet
+  const newestUnseenFeature = (Object.keys(FEATURE_UNLOCKS) as FeatureId[])
+    .filter((f) => FEATURE_UNLOCKS[f].level > 1 && isFeatureUnlocked(f, save.restaurantLevel) && !(save.seenFeatures ?? []).includes(f))
+    .sort((a, b) => FEATURE_UNLOCKS[b].level - FEATURE_UNLOCKS[a].level)[0] ?? null;
   const starTarget = getDailyStarTarget(save.restaurantLevel);
 
   const dailyStatus = getDailyLoginStatus(save.dailyLogin);
   // Keep dailyStatus sensitive to calendar day changes while open
   void todayKey;
 
-  // Auto-open Daily Login Bonus when entering gameplay with an unclaimed daily reward
+  // Auto-open Daily Login Bonus once per day with an unclaimed reward, but only after the player has
+  // served a guest this session: the first moments belong to the game. Until then the gift icon in the
+  // top bar pulses and opens it.
+  const servedAtSessionStartRef = useRef<number | null>(null);
+  const servedTotal = save.stats.customersServed ?? 0;
+  // Counted from when play starts (again after the title screen, e.g. a new career resets the totals)
+  if (screen === 'title') servedAtSessionStartRef.current = null;
+  else if (screen === 'playing' && servedAtSessionStartRef.current === null) servedAtSessionStartRef.current = servedTotal;
+  const servedThisSession = servedAtSessionStartRef.current !== null && servedTotal > servedAtSessionStartRef.current;
   useEffect(() => {
     if (
       screen === 'playing' &&
+      servedThisSession &&
       dailyStatus.canClaim &&
       autoPromptedDateRef.current !== dailyStatus.todayKey
     ) {
       autoPromptedDateRef.current = dailyStatus.todayKey;
       setShowDailyModal(true);
     }
-  }, [screen, dailyStatus.canClaim, dailyStatus.todayKey]);
+  }, [screen, servedThisSession, dailyStatus.canClaim, dailyStatus.todayKey]);
 
   // Pause simulation when pause screen or modals are open
   useEffect(() => {
@@ -2175,7 +2193,7 @@ export default function App() {
                     {/* Phones under 430 px wide (nearly all): served count only; the time is in the details panel */}
                     <span className="max-[429px]:hidden">{formatClock(saveRef.current.timeOfDay)}</span>
                     <span className="flex items-center gap-1 pl-1.5 border-l border-slate-700 text-amber-300 max-[429px]:pl-0 max-[429px]:border-l-0">
-                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      <ConciergeBell className="w-3.5 h-3.5 text-amber-300" />
                       {save.today.customersServed}/{starTarget}
                     </span>
                   </span>
@@ -2386,9 +2404,9 @@ export default function App() {
                 </span>
                 <span
                   className="flex items-center gap-1 pl-1.5 border-l border-slate-700 font-mono-num text-amber-300"
-                  title="Orders served today / goal for 2 stars"
+                  title="Guests served today / goal for 2 stars"
                 >
-                  <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                  <ConciergeBell className="w-3 h-3 text-amber-300" />
                   {save.today.customersServed}/{starTarget}
                 </span>
               </div>
@@ -2576,25 +2594,44 @@ export default function App() {
                   : { marginRight: 'env(safe-area-inset-right)' }),
               }}
             >
+              {/* The dish in hand: a small round button above the main one (not a second big row).
+                  Tap it for "put on the pass" / "throw away". Kept on the side away from the joystick. */}
               {heldRecipe && (
-                <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-slate-950/85 border border-amber-500/60 pl-0.5 pr-0.5 py-0.5 shadow-md">
-                  <PreviewThumb kind="recipe" id={heldRecipe} alt={RECIPES[heldRecipe].name} className="w-7 h-7 rounded-full" />
-                  <span className="text-[10px] font-bold text-amber-200 max-w-[30vw] truncate">
-                    {RECIPES[heldRecipe].name}
-                  </span>
+                <div className={`flex items-center gap-1.5 ${save.joystickSide === 'right' ? 'flex-row-reverse' : ''}`}>
+                  {dishTrayOpen && (
+                    <>
+                      <button
+                        onClick={() => {
+                          setDishTrayOpen(false);
+                          handlePutDishOnPass();
+                        }}
+                        aria-label="Put dish on the pass counter"
+                        className="pointer-events-auto h-9 px-3 rounded-full bg-slate-900/95 border border-slate-600 text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer animate-slide-in"
+                      >
+                        <ArrowDownToLine className="w-4 h-4" /> Pass
+                      </button>
+                      <button
+                        onClick={() => {
+                          setDishTrayOpen(false);
+                          handleTrashDish();
+                        }}
+                        aria-label="Throw dish away"
+                        className="pointer-events-auto w-9 h-9 rounded-full bg-slate-900/95 border border-slate-600 text-rose-300 flex items-center justify-center cursor-pointer animate-slide-in"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
                   <button
-                    onClick={handlePutDishOnPass}
-                    aria-label="Put dish on the pass counter"
-                    className="w-8 h-8 rounded-full bg-slate-800 active:bg-slate-700 text-sky-300 flex items-center justify-center cursor-pointer"
+                    onClick={() => setDishTrayOpen((o) => !o)}
+                    aria-expanded={dishTrayOpen}
+                    aria-label={`Carrying ${RECIPES[heldRecipe].name}. Tap to put it on the pass or throw it away`}
+                    className="pointer-events-auto relative w-11 h-11 rounded-full bg-slate-950/90 border-2 border-amber-400 p-0.5 shadow-md cursor-pointer"
                   >
-                    <ArrowDownToLine className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={handleTrashDish}
-                    aria-label="Throw dish away"
-                    className="w-8 h-8 rounded-full bg-slate-800 active:bg-slate-700 text-rose-300 flex items-center justify-center cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
+                    <PreviewThumb kind="recipe" id={heldRecipe} alt="" className="w-full h-full rounded-full" />
+                    <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-amber-400 border-2 border-slate-950 flex items-center justify-center">
+                      <Hand className="w-3 h-3 text-slate-950" />
+                    </span>
                   </button>
                 </div>
               )}
@@ -2604,7 +2641,7 @@ export default function App() {
                     haptic(HAPTIC.action);
                     engineRef.current?.triggerContextAction();
                   }}
-                  className="pointer-events-auto flex items-center gap-2 h-12 pl-1.5 pr-3.5 rounded-full bg-amber-500 active:bg-amber-400 active:scale-95 text-slate-950 shadow-xl border-2 border-amber-200 cursor-pointer transition-transform animate-action-pop max-w-[62vw]"
+                  className={`pointer-events-auto flex items-center gap-2 h-12 pl-1.5 pr-3.5 rounded-full bg-amber-500 active:bg-amber-400 active:scale-95 text-slate-950 shadow-xl border-2 border-amber-200 cursor-pointer transition-transform animate-action-pop max-w-[62vw]`}
                 >
                   {(() => {
                     const t = nearbyPrompt.actionType;
@@ -2632,7 +2669,7 @@ export default function App() {
                       {nearbyPrompt.label}
                     </span>
                     {nearbyPrompt.sublabel && (
-                      <span className="block text-[10px] font-semibold text-slate-900/80 leading-tight truncate">
+                      <span className="block text-[11px] font-semibold text-slate-900/80 leading-tight truncate">
                         {nearbyPrompt.sublabel}
                       </span>
                     )}
@@ -2771,7 +2808,12 @@ export default function App() {
                           return;
                         }
                         if (!(save.seenFeatures ?? []).includes(fid)) {
-                          commitSave((p) => ({ ...p, seenFeatures: [...(p.seenFeatures ?? []), fid] }));
+                          // Opening the menu that wears the NEW badge also clears older menus the player skipped,
+                          // so badges don't line up one after another
+                          const add = fid === newestUnseenFeature
+                            ? (Object.keys(FEATURE_UNLOCKS) as FeatureId[]).filter((f) => isFeatureUnlocked(f, save.restaurantLevel))
+                            : [fid];
+                          commitSave((p) => ({ ...p, seenFeatures: Array.from(new Set([...(p.seenFeatures ?? []), ...add])) }));
                         }
                         if (item.id === 'album') {
                           setDrawerTab('none');
@@ -2806,9 +2848,7 @@ export default function App() {
                             <Lock className="w-2 h-2 text-amber-300" strokeWidth={3} />
                           </span>
                         )}
-                        {isFeatureUnlocked(item.id as FeatureId, save.restaurantLevel) &&
-                          FEATURE_UNLOCKS[item.id as FeatureId].level > 1 &&
-                          !(save.seenFeatures ?? []).includes(item.id) && (
+                        {item.id === newestUnseenFeature && (
                             <span className="absolute -top-1.5 -right-3 px-1 rounded-full bg-emerald-500 text-white text-[8px] font-extrabold animate-pulse">
                               NEW
                             </span>
@@ -3222,9 +3262,9 @@ function NextActionPill({ action, onGo, compact }: { action: NextAction; onGo: (
         )}
       </span>
       <span className="min-w-0 text-left">
-        <span className="block text-[10px] font-extrabold text-amber-300 leading-none">{passive ? 'Cooking' : 'Next'}</span>
+        <span className="block text-[11px] font-extrabold text-amber-300 leading-none">{passive ? 'Cooking' : 'Next'}</span>
         <span className="block font-display font-extrabold text-white text-[13px] leading-tight truncate">{action.label}</span>
-        {action.detail && <span className="block text-[10px] font-semibold text-slate-400 leading-tight truncate">{action.detail}</span>}
+        {action.detail && <span className="block text-[11px] font-semibold text-slate-400 leading-tight truncate">{action.detail}</span>}
       </span>
       {!passive && <ChevronRight className="w-4 h-4 text-amber-300 shrink-0" />}
     </button>

@@ -88,6 +88,9 @@ async function waitFor(page, fn, ms = 30000, arg) { const end = Date.now() + ms;
   await pB.addInitScript(([KEY, saved]) => { if (!sessionStorage.getItem('__p')) { sessionStorage.setItem('__p', '1'); localStorage.setItem(KEY, saved); } }, [KEY, saved]);
   await pB.goto(L.URL); await L.waitTitle(pB); await L.pressText(pB, /^Continue/, 1); await L.sleep(2500);
   const c6 = (await L.state(pB)).cash;
+  // The bonus pops up by itself only after a guest is served; open it from the gift icon in the top bar
+  await pB.evaluate(() => { const g = document.querySelector('button[aria-label="Daily bonus ready"]'); if (g && ![...document.querySelectorAll('button')].some((x) => /^Claim/.test(x.innerText.trim()))) g.click(); });
+  await L.sleep(800);
   const claims = await pB.evaluate(() => { let n = 0; for (let i = 0; i < 10; i++) { const b = [...document.querySelectorAll('button')].find((x) => /^Claim/.test(x.innerText.trim())); if (b) { b.click(); n++; } } return n; });
   await L.sleep(1200);
   const c6b = (await L.state(pB)).cash; const dl = await pB.evaluate(() => window.__eng.saveRef.current.dailyLogin);
