@@ -70,7 +70,7 @@ import { ManagementDrawers } from './components/ManagementDrawers';
 import { TitleScreen } from './components/TitleScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { ConfirmResetDialog } from './components/ConfirmResetDialog';
-import { Overlay, closeTopOverlay } from './ui/OverlayStack';
+import { Overlay, PANEL_ERROR_EVENT, closeTopOverlay } from './ui/OverlayStack';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WelcomeBackModal } from './components/WelcomeBackModal';
 import { sound } from './game/audio';
@@ -842,6 +842,12 @@ export default function App() {
     }
   }, [commitSave]);
   dayEndedRef.current = handleDayEnded;
+  // A menu or popup failed: it was closed by its safety net; say so calmly and keep playing
+  useEffect(() => {
+    const onPanelError = () => showToast('That window had a problem', 'It was closed. Your progress is safe.');
+    window.addEventListener(PANEL_ERROR_EVENT, onPanelError);
+    return () => window.removeEventListener(PANEL_ERROR_EVENT, onPanelError);
+  }, [showToast]);
   // Rush hours: a heads-up, a start cue, and a short summary at the end
   rushEventRef.current = (kind, rush, result) => {
     if (kind === 'warning') {

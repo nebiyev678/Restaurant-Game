@@ -122,7 +122,47 @@ export const Overlay: React.FC<OverlayProps> = ({ onClose, active = true, modal 
 
   return (
     <div ref={elRef} style={{ display: 'contents' }}>
-      {children}
+      <PanelBoundary onClose={onClose} active={active}>
+        {children}
+      </PanelBoundary>
     </div>
   );
 };
+
+/** Event sent when a menu or popup failed and was closed (App shows a short message). */
+export const PANEL_ERROR_EVENT = 'restaurant-empire:panel-error';
+
+/**
+ * Safety net for one menu or popup: if something inside it fails while drawing, only that
+ * panel closes (with a short message) and the game keeps running, instead of the whole game
+ * falling back to the "Something went wrong" screen.
+ */
+class PanelBoundary extends React.Component<
+  { onClose: () => void; active: boolean; children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('A menu or popup failed and was closed', error);
+    try {
+      this.props.onClose();
+    } catch {
+      /* closing must never fail */
+    }
+    window.dispatchEvent(new CustomEvent(PANEL_ERROR_EVENT));
+  }
+
+  componentDidUpdate(prev: { active: boolean }) {
+    // A panel that stays mounted (the menus) gets a fresh start the next time it opens or closes
+    if (this.state.failed && prev.active !== this.props.active) this.setState({ failed: false });
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
