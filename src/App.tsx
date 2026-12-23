@@ -105,6 +105,12 @@ import {
   generateDailyChallenges,
   getChallengeBonusReward,
   getDailyStarTarget,
+  RUSH_TIP_MULT,
+  RUSH_WARNING_SECONDS,
+  RUSH_WINDOWS,
+  RUSH_MIN_LEVEL,
+  DAY_CLOCK_RATE,
+  RushWindow,
   getMasteryTier,
   getStarReward,
   STAFF_XP_PER_TASK,
@@ -376,6 +382,7 @@ export default function App() {
   // The fast-changing parts (bubbles, order list, streak bar, tutorial pointer) subscribe on their own.
   const [hudStore] = useState(() => createHudStore(INITIAL_HUD));
   const heldRecipe = useHudSelector(hudStore, (s) => s.heldRecipe);
+  const rushRunning = useHudSelector(hudStore, (s) => !!s.rush?.active);
   // A new dish (or none) closes the Pass / Throw away choice
   useEffect(() => setDishTrayOpen(false), [heldRecipe]);
   const inVehicle = useHudSelector(hudStore, (s) => s.inVehicle);
@@ -396,6 +403,7 @@ export default function App() {
 
   // Latest-handler refs so the once-mounted engine always calls current logic
   const dayEndedRef = useRef<() => void>(() => {});
+  const rushEventRef = useRef<(kind: 'warning' | 'start' | 'end', rush: RushWindow, result?: { served: number; extraTips: number }) => void>(() => {});
   const albumDropRef = useRef<(items: RecipeId[]) => void>(() => {});
   const guideEventRef = useRef<(ev: GuideAdvance) => void>(() => {});
   const albumGrantRef = useRef<(cards: AlbumCardDef[]) => void>(() => {});
@@ -668,6 +676,9 @@ export default function App() {
         }));
       },
       onDayEnded: () => dayEndedRef.current(),
+      onRushWarning: (rush) => rushEventRef.current('warning', rush),
+      onRushStarted: (rush) => rushEventRef.current('start', rush),
+      onRushEnded: (rush, result) => rushEventRef.current('end', rush, result),
       onStaffTaskDone: (staffId) => staffTaskDoneRef.current(staffId),
     };
 
@@ -831,6 +842,25 @@ export default function App() {
     }
   }, [commitSave]);
   dayEndedRef.current = handleDayEnded;
+  // Rush hours: a heads-up, a start cue, and a short summary at the end
+  rushEventRef.current = (kind, rush, result) => {
+    if (kind === 'warning') {
+      sound.playOrderArrive();
+      showToast(`${rush.icon} ${rush.label} in ${RUSH_WARNING_SECONDS}s!`, `More guests and tips ×${RUSH_TIP_MULT}. Get ready!`);
+    } else if (kind === 'start') {
+      sound.playBell();
+      haptic(HAPTIC.success);
+    } else if (result) {
+      sound.playCash();
+      haptic(HAPTIC.tap);
+      showToast(
+        `${rush.icon} Rush over!`,
+        result.served > 0
+          ? `${result.served} guest${result.served === 1 ? '' : 's'} served · +$${result.extraTips.toLocaleString()} extra tips`
+          : 'The next rush comes later today',
+      );
+    }
+  };
 
   // --- Staff earn XP on the job and level up for free (paid training is a shortcut) ---
   const handleStaffTaskDone = useCallback(
@@ -1326,6 +1356,16 @@ export default function App() {
     sound.playCash();
     showToast('🧪 +$10,000', 'Added to restaurant money');
   }, [commitSave, showToast]);
+  // Tester tools: move the clock to a few seconds before the next rush (lunch or dinner)
+  const handleTesterNextRush = useCallback(() => {
+    const t = saveRef.current.timeOfDay;
+    const next = RUSH_WINDOWS.find((w) => w.start > t + 0.001) ?? RUSH_WINDOWS[0];
+    const to = next.start - (RUSH_WARNING_SECONDS + 3) * DAY_CLOCK_RATE;
+    // Going back past midnight would end the day, so only jump forward within today
+    if (to > t) saveRef.current.timeOfDay = to;
+    setDrawerTab('none');
+    showToast(`🧪 ${next.icon} ${next.label}`, saveRef.current.restaurantLevel < RUSH_MIN_LEVEL ? `Rushes start at level ${RUSH_MIN_LEVEL}` : 'Starts in a few seconds (stay in the restaurant)');
+  }, [showToast]);
   const handleTesterLevelUp = useCallback(() => {
     commitSave((prev) => ({ ...prev, restaurantLevel: prev.restaurantLevel + 1, xp: 0 }));
     sound.playLevelUp();
@@ -2262,8 +2302,9 @@ export default function App() {
                 </div>
                 {drawerTab === 'none' && !dayReport && !showStatus && (
                   <div className="shrink-0 flex flex-col items-end gap-1 pointer-events-none">
+                    <RushBanner store={hudStore} compact={compact} />
                     <StreakMeter store={hudStore} compact={compact} />
-                    {guideDone && (
+                    {guideDone && !rushRunning && (
                       <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={compact} />
                     )}
                     {canOpenNext && nextCuisine && (
@@ -2504,8 +2545,9 @@ export default function App() {
               style={{ top: '4.5rem' }}
             >
               {/* Serving streak meter: tips multiply while you keep serving */}
+              <RushBanner store={hudStore} compact={false} />
               <StreakMeter store={hudStore} compact={false} />
-              {guideDone && (
+              {guideDone && !rushRunning && (
                 <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={false} />
               )}
               {save.dailySpecial && guideDone && (
@@ -2976,6 +3018,7 @@ export default function App() {
         onTesterJumpToCuisine={handleTesterJumpToCuisine}
         onTesterAddMoney={handleTesterAddMoney}
         onTesterLevelUp={handleTesterLevelUp}
+        onTesterNextRush={handleTesterNextRush}
         onAdvanceTimeOfDay={() =>
           commitSave((p) => ({ ...p, timeOfDay: (p.timeOfDay + 0.25) % 1 }))
         }
@@ -3362,6 +3405,49 @@ const DesktopOrderList = memo(function DesktopOrderList({ store, engineRef }: { 
           </button>
         );
       })}
+    </div>
+  );
+});
+
+/** Rush hours: "Lunch rush in 7s" before, then "Lunch rush · Tips ×2 · 0:24" with a shrinking bar. */
+const RushBanner = memo(function RushBanner({ store, compact }: { store: HudStore; compact: boolean }) {
+  const rush = useHudSelector(store, (s) => s.rush ?? null, shallowEqual);
+  if (!rush) return null;
+  const clock = `${Math.floor(rush.secondsLeft / 60)}:${String(rush.secondsLeft % 60).padStart(2, '0')}`;
+  if (!rush.active) {
+    return (
+      <div
+        className={`flex items-center gap-1.5 rounded-full bg-slate-950/90 border border-orange-400 shadow-lg animate-pulse ${compact ? 'px-2.5 py-1' : 'px-3 py-1.5'}`}
+        role="status"
+        aria-label={`${rush.label} starts in ${rush.secondsLeft} seconds`}
+      >
+        <span aria-hidden>{rush.icon}</span>
+        <span className={`font-extrabold text-orange-200 ${compact ? 'text-xs' : 'text-sm'}`}>
+          {rush.label} in {rush.secondsLeft}s
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={`flex flex-col gap-1 rounded-2xl bg-gradient-to-r from-orange-600 to-rose-600 border border-orange-200 shadow-xl ${compact ? 'px-2.5 py-1.5 min-w-[150px]' : 'px-3 py-2 min-w-[190px]'}`}
+      role="status"
+      aria-label={`${rush.label}: tips times ${RUSH_TIP_MULT}, ${rush.secondsLeft} seconds left`}
+    >
+      <span className="flex items-center gap-1.5">
+        <Flame className={`${compact ? 'w-4 h-4' : 'w-5 h-5'} text-yellow-200 fill-yellow-300 shrink-0`} />
+        <span className={`font-display font-extrabold text-white leading-none ${compact ? 'text-[13px]' : 'text-sm'}`}>{rush.label}</span>
+        <span className={`ml-auto font-mono-num font-extrabold text-white ${compact ? 'text-xs' : 'text-sm'}`}>{clock}</span>
+      </span>
+      <span className="flex items-center gap-1.5">
+        <span className="text-[11px] font-bold text-yellow-100 whitespace-nowrap">Tips ×{RUSH_TIP_MULT} · More guests</span>
+        <span className="block flex-1 h-1.5 rounded-full bg-black/30 overflow-hidden">
+          <span
+            className="block h-full bg-yellow-200 transition-[width] duration-1000 ease-linear"
+            style={{ width: `${Math.max(0, Math.min(100, (rush.secondsLeft / Math.max(1, rush.total)) * 100))}%` }}
+          />
+        </span>
+      </span>
     </div>
   );
 });

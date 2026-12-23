@@ -70,6 +70,7 @@ import {
   SteamPuffs,
 } from './cozyDecor';
 import { buildFoodStreetPlots, foodStreetColliders } from './foodStreet';
+import { GUIDE_STEPS } from './tutorial';
 import {
   CAFE_THEMES,
   getEffectiveTheme,
@@ -87,6 +88,16 @@ import {
   DAILY_SPECIAL_BONUS,
   DAILY_SPECIAL_ORDER_CHANCE,
   getStreakMult,
+  DAY_CLOCK_RATE,
+  RUSH_EXTRA_OPEN_ORDERS,
+  RUSH_MIN_LEVEL,
+  RUSH_SPAWN_FACTOR,
+  RUSH_TIP_MULT,
+  RUSH_WARNING_SECONDS,
+  RushWindow,
+  getRushWindow,
+  getUpcomingRush,
+  playSecondsUntil,
   rollComboSize,
   getCleanlinessPatienceMult,
   getEarlyPatienceMult,
@@ -340,6 +351,10 @@ export interface EngineCallbacks {
   onLockedEquipmentTap?: (type: StationType) => void;
   /** Fired once when the in-game clock passes midnight during active play. */
   onDayEnded: () => void;
+  /** Rush hours: a rush is about to start, has started, or has ended (with what it brought in). */
+  onRushWarning?: (rush: RushWindow) => void;
+  onRushStarted?: (rush: RushWindow) => void;
+  onRushEnded?: (rush: RushWindow, result: { served: number; extraTips: number }) => void;
   /** Fired when a hired staff member finishes a task (cooking, serving, cleaning, checkout). */
   onStaffTaskDone: (staffId: string) => void;
 }
@@ -612,6 +627,12 @@ export class RestaurantWorldEngine {
   private staffAvoidBaseIdx = 1;
 
   private spawnTimer = 1.5;
+  /** Rush hours: the running rush (null = calm), the last rush window handled (`day:id`) and its results. */
+  private rush: RushWindow | null = null;
+  private rushKey: string | null = null;
+  private rushWarnedKey: string | null = null;
+  private rushServed = 0;
+  private rushExtraTips = 0;
   private deliveryTimer = 14;
   /** Last observed timeOfDay, used to detect the midnight rollover (including external jumps). */
   private lastTimeOfDay = -1;
@@ -4317,8 +4338,13 @@ export class RestaurantWorldEngine {
         prestigeTipMult *
         cashierTipMult *
         streakMult *
-        (1 + this.charmBonus.tips)
+        (1 + this.charmBonus.tips) *
+        (this.rush ? RUSH_TIP_MULT : 1)
     );
+    if (this.rush) {
+      this.rushServed += 1;
+      this.rushExtraTips += tip - Math.round(tip / RUSH_TIP_MULT);
+    }
 
     const repDelta =
       (order.archetype === 'critic' ? 0.12 : 0.04) *
@@ -4973,7 +4999,7 @@ export class RestaurantWorldEngine {
 
     // Gentle Day/Night Atmosphere Cycle
     if (!this.paused) {
-      save.timeOfDay = (save.timeOfDay + dt * 0.0045) % 1;
+      save.timeOfDay = (save.timeOfDay + dt * DAY_CLOCK_RATE) % 1;
     }
     this.updateAtmosphere(save.timeOfDay);
 
@@ -4987,6 +5013,7 @@ export class RestaurantWorldEngine {
       this.callbacks.onDayEnded();
     }
     this.lastTimeOfDay = save.timeOfDay;
+    if (!this.titleMode && !this.paused) this.updateRush();
 
     // Fountain water + lantern light pools + lit skyline windows (runs on title screen too)
     this.oldTown.update(dt, this.nightTarget);
@@ -5402,6 +5429,69 @@ export class RestaurantWorldEngine {
         }
       }
     }
+  }
+
+  /** Rush hours, run every simulation step: warning, start, end. */
+  private updateRush() {
+    const save = this.saveRef.current;
+    const eligible =
+      save.restaurantLevel >= RUSH_MIN_LEVEL && (save.guideStep ?? GUIDE_STEPS.length) >= GUIDE_STEPS.length;
+    const playerIn = !this.inVehicle && this.isInsideRestaurant(this.playerPos.x, this.playerPos.z);
+    const win = getRushWindow(save.timeOfDay);
+    const key = win ? `${save.dayNumber}:${win.id}` : null;
+
+    // Ended: the clock left the window (or a new day began)
+    if (this.rush && key !== this.rushKey) {
+      const ended = this.rush;
+      this.rush = null;
+      this.callbacks.onRushEnded?.(ended, { served: this.rushServed, extraTips: this.rushExtraTips });
+    }
+    // A new window: it starts only if the player is in the restaurant to enjoy it, otherwise it is skipped
+    if (win && key !== this.rushKey) {
+      this.rushKey = key;
+      if (eligible && playerIn) {
+        this.rush = win;
+        this.rushServed = 0;
+        this.rushExtraTips = 0;
+        // The first rush guest comes in right away
+        this.spawnTimer = Math.min(this.spawnTimer, 0.5);
+        this.callbacks.onRushStarted?.(win);
+      }
+    }
+    if (!win) this.rushKey = null;
+
+    // A few seconds' warning
+    const next = getUpcomingRush(save.timeOfDay, RUSH_WARNING_SECONDS);
+    const nextKey = next ? `${save.dayNumber}:${next.id}` : null;
+    if (next && eligible && playerIn && nextKey !== this.rushWarnedKey) {
+      this.rushWarnedKey = nextKey;
+      this.callbacks.onRushWarning?.(next);
+    }
+  }
+
+  /** For the HUD: the running rush and seconds left, or the one starting soon. */
+  private rushHud(): EngineHudSnapshot['rush'] {
+    const t = this.saveRef.current.timeOfDay;
+    if (this.rush) {
+      return {
+        id: this.rush.id,
+        label: this.rush.label,
+        icon: this.rush.icon,
+        active: true,
+        secondsLeft: Math.ceil(playSecondsUntil(t, this.rush.end)),
+        total: Math.round((this.rush.end - this.rush.start) / DAY_CLOCK_RATE),
+      };
+    }
+    const next = getUpcomingRush(t, RUSH_WARNING_SECONDS);
+    if (next && this.rushWarnedKey === `${this.saveRef.current.dayNumber}:${next.id}`) {
+      return { id: next.id, label: next.label, icon: next.icon, active: false, secondsLeft: Math.ceil(playSecondsUntil(t, next.start)), total: RUSH_WARNING_SECONDS };
+    }
+    return null;
+  }
+
+  /** True while a rush is running (for tests and the tester tools). */
+  public isRushActive(): boolean {
+    return this.rush !== null;
   }
 
   private isInsideRestaurant(x: number, z: number): boolean {
@@ -5830,14 +5920,14 @@ export class RestaurantWorldEngine {
     if (
       this.spawnTimer <= 0 &&
       this.customers.length + this.parking.inTransitCount() < (guideCap ?? maxCustomers) &&
-      openOrders < (guideCap ?? getMaxOpenOrders(save.restaurantLevel, helpers))
+      openOrders < (guideCap ?? getMaxOpenOrders(save.restaurantLevel, helpers) + (this.rush ? RUSH_EXTRA_OPEN_ORDERS : 0))
     ) {
       if (guideCap !== null && this.guideSpawnNow) {
         this.guideSpawnNow = false;
-        this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests);
+        this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests) * (this.rush ? RUSH_SPAWN_FACTOR : 1);
         this.spawnCustomer({ archetype: 'regular' });
       } else {
-      this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests);
+      this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests) * (this.rush ? RUSH_SPAWN_FACTOR : 1);
       // About 4 in 10 guests drive in and use the parking lot (if a bay is free)
       const seed = Math.floor(Math.random() * 1000);
       const archetype = this.rollArchetype();
@@ -7047,6 +7137,7 @@ export class RestaurantWorldEngine {
         mult: getStreakMult(this.streakCount),
         timeLeft: this.streakCount > 0 ? Math.max(0, this.streakTimer / STREAK_WINDOW) : 0,
       },
+      rush: this.rushHud(),
     });
   }
 

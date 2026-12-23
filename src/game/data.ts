@@ -1425,6 +1425,56 @@ export function getStreakMult(count: number): number {
   return 1;
 }
 
+// ---------------------------------------------------------------------------
+// Rush hours: two short busy spells a day (more guests, double tips), calm play in between
+// ---------------------------------------------------------------------------
+
+/** How fast the in-game clock runs: fraction of a day per second of play (a day is about 3 min 40 s). */
+export const DAY_CLOCK_RATE = 0.0045;
+
+export interface RushWindow {
+  id: 'lunch' | 'dinner';
+  label: string;
+  icon: string;
+  /** Start and end as a fraction of the day (0.5 = 12:00). */
+  start: number;
+  end: number;
+}
+
+export const RUSH_WINDOWS: RushWindow[] = [
+  { id: 'lunch', label: 'Lunch rush', icon: '🍔', start: 11 / 24, end: 14 / 24 },
+  { id: 'dinner', label: 'Dinner rush', icon: '🍝', start: 19.5 / 24, end: 22.5 / 24 },
+];
+
+/** Rushes start at this restaurant level (levels 1-2 stay calm while players learn). */
+export const RUSH_MIN_LEVEL = 3;
+/** Guests arrive this much faster during a rush (0.5 = twice as many). */
+export const RUSH_SPAWN_FACTOR = 0.5;
+/** Extra orders that may be open at once during a rush. */
+export const RUSH_EXTRA_OPEN_ORDERS = 1;
+/** Tip multiplier during a rush (stacks with the serving streak). */
+export const RUSH_TIP_MULT = 2;
+/** Seconds of warning before a rush starts. */
+export const RUSH_WARNING_SECONDS = 10;
+
+/** The rush window the clock is in, or null. */
+export function getRushWindow(timeOfDay: number): RushWindow | null {
+  const t = timeOfDay - Math.floor(timeOfDay);
+  return RUSH_WINDOWS.find((w) => t >= w.start && t < w.end) ?? null;
+}
+
+/** The rush starting within the next `seconds` of play, or null. */
+export function getUpcomingRush(timeOfDay: number, seconds = RUSH_WARNING_SECONDS): RushWindow | null {
+  const t = timeOfDay - Math.floor(timeOfDay);
+  const lead = seconds * DAY_CLOCK_RATE;
+  return RUSH_WINDOWS.find((w) => w.start > t && w.start - t <= lead) ?? null;
+}
+
+/** Seconds of play from `timeOfDay` until `dayFraction` (same day, never negative). */
+export function playSecondsUntil(timeOfDay: number, dayFraction: number): number {
+  return Math.max(0, (dayFraction - (timeOfDay - Math.floor(timeOfDay))) / DAY_CLOCK_RATE);
+}
+
 /** Orders to serve in one in-game day for 2 stars (3 stars needs 30% more). */
 export function getDailyStarTarget(restaurantLevel: number): number {
   return Math.round(6 + restaurantLevel * 1.2);

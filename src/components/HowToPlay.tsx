@@ -76,7 +76,8 @@ const topics = (isTouch: boolean, side: 'left' | 'right'): Topic[] => [
     points: [
       'Carry the dish to the guest and tap Serve.',
       'Fast service and perfect cooks earn bigger tips. Serving orders in a row builds a tip streak (up to ×2).',
-      'Made the wrong dish? Put it on the counter for later, or throw it in the bin.',
+      'From level 3: a lunch rush (11:00) and a dinner rush (19:30) every day bring more guests and double tips for a short time. Be in the restaurant when they start.',
+      'Made the wrong dish? Put it on the counter for later, or throw it in the bin. On a phone, tap the dish picture above the action button.',
     ],
   },
   {

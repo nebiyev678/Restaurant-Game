@@ -638,6 +638,8 @@ export interface EngineHudSnapshot {
   guidePointer: { x: number; y: number; onScreen: boolean; angle: number } | null;
   /** The most useful thing to do right now (shown as the "Next" pill; null when there is nothing to do). */
   nextAction?: NextAction | null;
+  /** Rush hours: running (active) with seconds left, or starting in `secondsLeft` (warning); null when calm. */
+  rush?: { id: 'lunch' | 'dinner'; label: string; icon: string; active: boolean; secondsLeft: number; total: number } | null;
 }
 
 export type NextActionKind = 'serve' | 'pass' | 'take' | 'cook' | 'wait' | 'clean' | 'unlock';

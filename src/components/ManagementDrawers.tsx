@@ -109,6 +109,7 @@ interface ManagementDrawersProps {
   onTesterJumpToCuisine: (id: CuisineId) => void;
   onTesterAddMoney: () => void;
   onTesterLevelUp: () => void;
+  onTesterNextRush?: () => void;
   onAdvanceTimeOfDay: () => void;
   onOpenGrandOpening: () => void;
   onOpenHowToPlay: () => void;
@@ -153,6 +154,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
   onTesterJumpToCuisine,
   onTesterAddMoney,
   onTesterLevelUp,
+  onTesterNextRush,
   onAdvanceTimeOfDay,
   onOpenGrandOpening,
   onOpenHowToPlay,
@@ -1778,6 +1780,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                 onJump={onTesterJumpToCuisine}
                 onAddMoney={onTesterAddMoney}
                 onLevelUp={onTesterLevelUp}
+                onNextRush={onTesterNextRush}
               />
             </div>
           )}
@@ -1796,7 +1799,8 @@ const TesterTools: React.FC<{
   onJump: (id: CuisineId) => void;
   onAddMoney: () => void;
   onLevelUp: () => void;
-}> = ({ save, onJump, onAddMoney, onLevelUp }) => {
+  onNextRush?: () => void;
+}> = ({ save, onJump, onAddMoney, onLevelUp, onNextRush }) => {
   const [enabled, setEnabled] = useState(() => {
     // Normal builds (Play Store, website) never show it, even if it was switched on in a test build
     if (!TESTER_TOOLS_ENABLED) return false;
@@ -1884,6 +1888,14 @@ const TesterTools: React.FC<{
             >
               +1 Level
             </button>
+            {onNextRush && (
+              <button
+                onClick={onNextRush}
+                className="px-3 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+              >
+                Next rush
+              </button>
+            )}
           </div>
         </div>
       )}
