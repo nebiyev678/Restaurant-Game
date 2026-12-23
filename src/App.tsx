@@ -29,6 +29,7 @@ import {
   Store,
   Palette,
   Trash2,
+  ConciergeBell,
   Users,
   Utensils,
   Vibrate,
@@ -44,7 +45,7 @@ import { QuickGoalChip } from './components/QuickGoalChip';
 import { GuideEdgePointer, TutorialGuide } from './components/TutorialGuide';
 import { HowToPlay } from './components/HowToPlay';
 import { FeatureLockedSheet } from './components/FeatureLockedSheet';
-import { GUIDE_STEPS, GuideAdvance, TUTORIAL_DONE } from './game/tutorial';
+import { GUIDE_STEPS, GuideAdvance, TUTORIAL_DONE, resumeGuideStep } from './game/tutorial';
 import { GrandOpeningModal } from './components/GrandOpeningModal';
 import { RecipeAlbum, NewCardsToast } from './components/RecipeAlbum';
 import {
@@ -69,7 +70,7 @@ import { ManagementDrawers } from './components/ManagementDrawers';
 import { TitleScreen } from './components/TitleScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { ConfirmResetDialog } from './components/ConfirmResetDialog';
-import { Overlay, closeTopOverlay } from './ui/OverlayStack';
+import { Overlay, PANEL_ERROR_EVENT, closeTopOverlay } from './ui/OverlayStack';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { WelcomeBackModal } from './components/WelcomeBackModal';
 import { sound } from './game/audio';
@@ -104,6 +105,12 @@ import {
   generateDailyChallenges,
   getChallengeBonusReward,
   getDailyStarTarget,
+  RUSH_TIP_MULT,
+  RUSH_WARNING_SECONDS,
+  RUSH_WINDOWS,
+  RUSH_MIN_LEVEL,
+  DAY_CLOCK_RATE,
+  RushWindow,
   getMasteryTier,
   getStarReward,
   STAFF_XP_PER_TASK,
@@ -276,7 +283,7 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean; wasReset?: 
         // Guided tutorial: players who already know the game skip it
         guideStep:
           typeof parsed.guideStep === 'number'
-            ? parsed.guideStep
+            ? resumeGuideStep(parsed.guideStep)
             : (parsed.tutorialStep ?? 0) >= 4 || (parsed.stats?.customersServed ?? 0) > 2
               ? TUTORIAL_DONE
               : 0,
@@ -345,6 +352,8 @@ export default function App() {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('none');
   const [drawerSubTab, setDrawerSubTab] = useState<string | undefined>(undefined);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  // Phones: the small "dish in hand" button opens Pass / Throw away
+  const [dishTrayOpen, setDishTrayOpen] = useState(false);
   const [showDailyModal, setShowDailyModal] = useState(false);
   const [todayKey, setTodayKey] = useState(() => getLocalDateKey());
   const autoPromptedDateRef = useRef<string | null>(null);
@@ -373,6 +382,9 @@ export default function App() {
   // The fast-changing parts (bubbles, order list, streak bar, tutorial pointer) subscribe on their own.
   const [hudStore] = useState(() => createHudStore(INITIAL_HUD));
   const heldRecipe = useHudSelector(hudStore, (s) => s.heldRecipe);
+  const rushRunning = useHudSelector(hudStore, (s) => !!s.rush?.active);
+  // A new dish (or none) closes the Pass / Throw away choice
+  useEffect(() => setDishTrayOpen(false), [heldRecipe]);
   const inVehicle = useHudSelector(hudStore, (s) => s.inVehicle);
   const playerZoneLabel = useHudSelector(hudStore, (s) => s.playerZoneLabel);
   const nearbyPrompt = useHudSelector(hudStore, (s) => s.nearbyPrompt, shallowEqual);
@@ -391,6 +403,7 @@ export default function App() {
 
   // Latest-handler refs so the once-mounted engine always calls current logic
   const dayEndedRef = useRef<() => void>(() => {});
+  const rushEventRef = useRef<(kind: 'warning' | 'start' | 'end', rush: RushWindow, result?: { served: number; extraTips: number }) => void>(() => {});
   const albumDropRef = useRef<(items: RecipeId[]) => void>(() => {});
   const guideEventRef = useRef<(ev: GuideAdvance) => void>(() => {});
   const albumGrantRef = useRef<(cards: AlbumCardDef[]) => void>(() => {});
@@ -663,6 +676,9 @@ export default function App() {
         }));
       },
       onDayEnded: () => dayEndedRef.current(),
+      onRushWarning: (rush) => rushEventRef.current('warning', rush),
+      onRushStarted: (rush) => rushEventRef.current('start', rush),
+      onRushEnded: (rush, result) => rushEventRef.current('end', rush, result),
       onStaffTaskDone: (staffId) => staffTaskDoneRef.current(staffId),
     };
 
@@ -826,6 +842,31 @@ export default function App() {
     }
   }, [commitSave]);
   dayEndedRef.current = handleDayEnded;
+  // A menu or popup failed: it was closed by its safety net; say so calmly and keep playing
+  useEffect(() => {
+    const onPanelError = () => showToast('That window had a problem', 'It was closed. Your progress is safe.');
+    window.addEventListener(PANEL_ERROR_EVENT, onPanelError);
+    return () => window.removeEventListener(PANEL_ERROR_EVENT, onPanelError);
+  }, [showToast]);
+  // Rush hours: a heads-up, a start cue, and a short summary at the end
+  rushEventRef.current = (kind, rush, result) => {
+    if (kind === 'warning') {
+      sound.playOrderArrive();
+      showToast(`${rush.icon} ${rush.label} in ${RUSH_WARNING_SECONDS}s!`, `More guests and tips ×${RUSH_TIP_MULT}. Get ready!`);
+    } else if (kind === 'start') {
+      sound.playBell();
+      haptic(HAPTIC.success);
+    } else if (result) {
+      sound.playCash();
+      haptic(HAPTIC.tap);
+      showToast(
+        `${rush.icon} Rush over!`,
+        result.served > 0
+          ? `${result.served} guest${result.served === 1 ? '' : 's'} served · +$${result.extraTips.toLocaleString()} extra tips`
+          : 'The next rush comes later today',
+      );
+    }
+  };
 
   // --- Staff earn XP on the job and level up for free (paid training is a shortcut) ---
   const handleStaffTaskDone = useCallback(
@@ -1321,6 +1362,16 @@ export default function App() {
     sound.playCash();
     showToast('🧪 +$10,000', 'Added to restaurant money');
   }, [commitSave, showToast]);
+  // Tester tools: move the clock to a few seconds before the next rush (lunch or dinner)
+  const handleTesterNextRush = useCallback(() => {
+    const t = saveRef.current.timeOfDay;
+    const next = RUSH_WINDOWS.find((w) => w.start > t + 0.001) ?? RUSH_WINDOWS[0];
+    const to = next.start - (RUSH_WARNING_SECONDS + 3) * DAY_CLOCK_RATE;
+    // Going back past midnight would end the day, so only jump forward within today
+    if (to > t) saveRef.current.timeOfDay = to;
+    setDrawerTab('none');
+    showToast(`🧪 ${next.icon} ${next.label}`, saveRef.current.restaurantLevel < RUSH_MIN_LEVEL ? `Rushes start at level ${RUSH_MIN_LEVEL}` : 'Starts in a few seconds (stay in the restaurant)');
+  }, [showToast]);
   const handleTesterLevelUp = useCallback(() => {
     commitSave((prev) => ({ ...prev, restaurantLevel: prev.restaurantLevel + 1, xp: 0 }));
     sound.playLevelUp();
@@ -1328,23 +1379,36 @@ export default function App() {
   }, [commitSave, showToast]);
 
   const claimableChallenges = countClaimableChallenges(save.dailyChallenges);
+  // Only one NEW badge in the dock at a time: the most recently unlocked menu not opened yet
+  const newestUnseenFeature = (Object.keys(FEATURE_UNLOCKS) as FeatureId[])
+    .filter((f) => FEATURE_UNLOCKS[f].level > 1 && isFeatureUnlocked(f, save.restaurantLevel) && !(save.seenFeatures ?? []).includes(f))
+    .sort((a, b) => FEATURE_UNLOCKS[b].level - FEATURE_UNLOCKS[a].level)[0] ?? null;
   const starTarget = getDailyStarTarget(save.restaurantLevel);
 
   const dailyStatus = getDailyLoginStatus(save.dailyLogin);
   // Keep dailyStatus sensitive to calendar day changes while open
   void todayKey;
 
-  // Auto-open Daily Login Bonus when entering gameplay with an unclaimed daily reward
+  // Auto-open Daily Login Bonus once per day with an unclaimed reward, but only after the player has
+  // served a guest this session: the first moments belong to the game. Until then the gift icon in the
+  // top bar pulses and opens it.
+  const servedAtSessionStartRef = useRef<number | null>(null);
+  const servedTotal = save.stats.customersServed ?? 0;
+  // Counted from when play starts (again after the title screen, e.g. a new career resets the totals)
+  if (screen === 'title') servedAtSessionStartRef.current = null;
+  else if (screen === 'playing' && servedAtSessionStartRef.current === null) servedAtSessionStartRef.current = servedTotal;
+  const servedThisSession = servedAtSessionStartRef.current !== null && servedTotal > servedAtSessionStartRef.current;
   useEffect(() => {
     if (
       screen === 'playing' &&
+      servedThisSession &&
       dailyStatus.canClaim &&
       autoPromptedDateRef.current !== dailyStatus.todayKey
     ) {
       autoPromptedDateRef.current = dailyStatus.todayKey;
       setShowDailyModal(true);
     }
-  }, [screen, dailyStatus.canClaim, dailyStatus.todayKey]);
+  }, [screen, servedThisSession, dailyStatus.canClaim, dailyStatus.todayKey]);
 
   // Pause simulation when pause screen or modals are open
   useEffect(() => {
@@ -2047,7 +2111,7 @@ export default function App() {
         <TitleScreen
           hasSavedCareer={hasSavedCareer}
           savedLevel={save.restaurantLevel}
-          savedWealth={save.restaurantCash + save.personalWallet}
+          savedCash={save.restaurantCash}
           onStart={() => {
             sound.unlock();
             sound.startMusic();
@@ -2175,7 +2239,7 @@ export default function App() {
                     {/* Phones under 430 px wide (nearly all): served count only; the time is in the details panel */}
                     <span className="max-[429px]:hidden">{formatClock(saveRef.current.timeOfDay)}</span>
                     <span className="flex items-center gap-1 pl-1.5 border-l border-slate-700 text-amber-300 max-[429px]:pl-0 max-[429px]:border-l-0">
-                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      <ConciergeBell className="w-3.5 h-3.5 text-amber-300" />
                       {save.today.customersServed}/{starTarget}
                     </span>
                   </span>
@@ -2244,8 +2308,9 @@ export default function App() {
                 </div>
                 {drawerTab === 'none' && !dayReport && !showStatus && (
                   <div className="shrink-0 flex flex-col items-end gap-1 pointer-events-none">
+                    <RushBanner store={hudStore} compact={compact} />
                     <StreakMeter store={hudStore} compact={compact} />
-                    {guideDone && (
+                    {guideDone && !rushRunning && (
                       <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={compact} />
                     )}
                     {canOpenNext && nextCuisine && (
@@ -2386,9 +2451,9 @@ export default function App() {
                 </span>
                 <span
                   className="flex items-center gap-1 pl-1.5 border-l border-slate-700 font-mono-num text-amber-300"
-                  title="Orders served today / goal for 2 stars"
+                  title="Guests served today / goal for 2 stars"
                 >
-                  <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                  <ConciergeBell className="w-3 h-3 text-amber-300" />
                   {save.today.customersServed}/{starTarget}
                 </span>
               </div>
@@ -2486,8 +2551,9 @@ export default function App() {
               style={{ top: '4.5rem' }}
             >
               {/* Serving streak meter: tips multiply while you keep serving */}
+              <RushBanner store={hudStore} compact={false} />
               <StreakMeter store={hudStore} compact={false} />
-              {guideDone && (
+              {guideDone && !rushRunning && (
                 <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={false} />
               )}
               {save.dailySpecial && guideDone && (
@@ -2576,25 +2642,44 @@ export default function App() {
                   : { marginRight: 'env(safe-area-inset-right)' }),
               }}
             >
+              {/* The dish in hand: a small round button above the main one (not a second big row).
+                  Tap it for "put on the pass" / "throw away". Kept on the side away from the joystick. */}
               {heldRecipe && (
-                <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-slate-950/85 border border-amber-500/60 pl-0.5 pr-0.5 py-0.5 shadow-md">
-                  <PreviewThumb kind="recipe" id={heldRecipe} alt={RECIPES[heldRecipe].name} className="w-7 h-7 rounded-full" />
-                  <span className="text-[10px] font-bold text-amber-200 max-w-[30vw] truncate">
-                    {RECIPES[heldRecipe].name}
-                  </span>
+                <div className={`flex items-center gap-1.5 ${save.joystickSide === 'right' ? 'flex-row-reverse' : ''}`}>
+                  {dishTrayOpen && (
+                    <>
+                      <button
+                        onClick={() => {
+                          setDishTrayOpen(false);
+                          handlePutDishOnPass();
+                        }}
+                        aria-label="Put dish on the pass counter"
+                        className="pointer-events-auto h-9 px-3 rounded-full bg-slate-900/95 border border-slate-600 text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer animate-slide-in"
+                      >
+                        <ArrowDownToLine className="w-4 h-4" /> Pass
+                      </button>
+                      <button
+                        onClick={() => {
+                          setDishTrayOpen(false);
+                          handleTrashDish();
+                        }}
+                        aria-label="Throw dish away"
+                        className="pointer-events-auto w-9 h-9 rounded-full bg-slate-900/95 border border-slate-600 text-rose-300 flex items-center justify-center cursor-pointer animate-slide-in"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
                   <button
-                    onClick={handlePutDishOnPass}
-                    aria-label="Put dish on the pass counter"
-                    className="w-8 h-8 rounded-full bg-slate-800 active:bg-slate-700 text-sky-300 flex items-center justify-center cursor-pointer"
+                    onClick={() => setDishTrayOpen((o) => !o)}
+                    aria-expanded={dishTrayOpen}
+                    aria-label={`Carrying ${RECIPES[heldRecipe].name}. Tap to put it on the pass or throw it away`}
+                    className="pointer-events-auto relative w-11 h-11 rounded-full bg-slate-950/90 border-2 border-amber-400 p-0.5 shadow-md cursor-pointer"
                   >
-                    <ArrowDownToLine className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={handleTrashDish}
-                    aria-label="Throw dish away"
-                    className="w-8 h-8 rounded-full bg-slate-800 active:bg-slate-700 text-rose-300 flex items-center justify-center cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
+                    <PreviewThumb kind="recipe" id={heldRecipe} alt="" className="w-full h-full rounded-full" />
+                    <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-amber-400 border-2 border-slate-950 flex items-center justify-center">
+                      <Hand className="w-3 h-3 text-slate-950" />
+                    </span>
                   </button>
                 </div>
               )}
@@ -2604,7 +2689,7 @@ export default function App() {
                     haptic(HAPTIC.action);
                     engineRef.current?.triggerContextAction();
                   }}
-                  className="pointer-events-auto flex items-center gap-2 h-12 pl-1.5 pr-3.5 rounded-full bg-amber-500 active:bg-amber-400 active:scale-95 text-slate-950 shadow-xl border-2 border-amber-200 cursor-pointer transition-transform animate-action-pop max-w-[62vw]"
+                  className={`pointer-events-auto flex items-center gap-2 h-12 pl-1.5 pr-3.5 rounded-full bg-amber-500 active:bg-amber-400 active:scale-95 text-slate-950 shadow-xl border-2 border-amber-200 cursor-pointer transition-transform animate-action-pop max-w-[62vw]`}
                 >
                   {(() => {
                     const t = nearbyPrompt.actionType;
@@ -2632,7 +2717,7 @@ export default function App() {
                       {nearbyPrompt.label}
                     </span>
                     {nearbyPrompt.sublabel && (
-                      <span className="block text-[10px] font-semibold text-slate-900/80 leading-tight truncate">
+                      <span className="block text-[11px] font-semibold text-slate-900/80 leading-tight truncate">
                         {nearbyPrompt.sublabel}
                       </span>
                     )}
@@ -2771,7 +2856,12 @@ export default function App() {
                           return;
                         }
                         if (!(save.seenFeatures ?? []).includes(fid)) {
-                          commitSave((p) => ({ ...p, seenFeatures: [...(p.seenFeatures ?? []), fid] }));
+                          // Opening the menu that wears the NEW badge also clears older menus the player skipped,
+                          // so badges don't line up one after another
+                          const add = fid === newestUnseenFeature
+                            ? (Object.keys(FEATURE_UNLOCKS) as FeatureId[]).filter((f) => isFeatureUnlocked(f, save.restaurantLevel))
+                            : [fid];
+                          commitSave((p) => ({ ...p, seenFeatures: Array.from(new Set([...(p.seenFeatures ?? []), ...add])) }));
                         }
                         if (item.id === 'album') {
                           setDrawerTab('none');
@@ -2806,9 +2896,7 @@ export default function App() {
                             <Lock className="w-2 h-2 text-amber-300" strokeWidth={3} />
                           </span>
                         )}
-                        {isFeatureUnlocked(item.id as FeatureId, save.restaurantLevel) &&
-                          FEATURE_UNLOCKS[item.id as FeatureId].level > 1 &&
-                          !(save.seenFeatures ?? []).includes(item.id) && (
+                        {item.id === newestUnseenFeature && (
                             <span className="absolute -top-1.5 -right-3 px-1 rounded-full bg-emerald-500 text-white text-[8px] font-extrabold animate-pulse">
                               NEW
                             </span>
@@ -2936,6 +3024,7 @@ export default function App() {
         onTesterJumpToCuisine={handleTesterJumpToCuisine}
         onTesterAddMoney={handleTesterAddMoney}
         onTesterLevelUp={handleTesterLevelUp}
+        onTesterNextRush={handleTesterNextRush}
         onAdvanceTimeOfDay={() =>
           commitSave((p) => ({ ...p, timeOfDay: (p.timeOfDay + 0.25) % 1 }))
         }
@@ -3013,6 +3102,7 @@ export default function App() {
           cappedMinutes={offlineReward.cappedMinutes}
           amount={offlineReward.amount}
           franchiseCount={save.ownedFranchises.length}
+          restaurantCount={(save.ownedRestaurants ?? []).filter((id) => (CUISINES[id]?.passivePerMin ?? 0) > 0).length}
           onClaim={handleClaimOfflineReward}
         />
         </Overlay>
@@ -3221,9 +3311,9 @@ function NextActionPill({ action, onGo, compact }: { action: NextAction; onGo: (
         )}
       </span>
       <span className="min-w-0 text-left">
-        <span className="block text-[10px] font-extrabold text-amber-300 leading-none">{passive ? 'Cooking' : 'Next'}</span>
+        <span className="block text-[11px] font-extrabold text-amber-300 leading-none">{passive ? 'Cooking' : 'Next'}</span>
         <span className="block font-display font-extrabold text-white text-[13px] leading-tight truncate">{action.label}</span>
-        {action.detail && <span className="block text-[10px] font-semibold text-slate-400 leading-tight truncate">{action.detail}</span>}
+        {action.detail && <span className="block text-[11px] font-semibold text-slate-400 leading-tight truncate">{action.detail}</span>}
       </span>
       {!passive && <ChevronRight className="w-4 h-4 text-amber-300 shrink-0" />}
     </button>
@@ -3321,6 +3411,49 @@ const DesktopOrderList = memo(function DesktopOrderList({ store, engineRef }: { 
           </button>
         );
       })}
+    </div>
+  );
+});
+
+/** Rush hours: "Lunch rush in 7s" before, then "Lunch rush · Tips ×2 · 0:24" with a shrinking bar. */
+const RushBanner = memo(function RushBanner({ store, compact }: { store: HudStore; compact: boolean }) {
+  const rush = useHudSelector(store, (s) => s.rush ?? null, shallowEqual);
+  if (!rush) return null;
+  const clock = `${Math.floor(rush.secondsLeft / 60)}:${String(rush.secondsLeft % 60).padStart(2, '0')}`;
+  if (!rush.active) {
+    return (
+      <div
+        className={`flex items-center gap-1.5 rounded-full bg-slate-950/90 border border-orange-400 shadow-lg animate-pulse ${compact ? 'px-2.5 py-1' : 'px-3 py-1.5'}`}
+        role="status"
+        aria-label={`${rush.label} starts in ${rush.secondsLeft} seconds`}
+      >
+        <span aria-hidden>{rush.icon}</span>
+        <span className={`font-extrabold text-orange-200 ${compact ? 'text-xs' : 'text-sm'}`}>
+          {rush.label} in {rush.secondsLeft}s
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={`flex flex-col gap-1 rounded-2xl bg-gradient-to-r from-orange-600 to-rose-600 border border-orange-200 shadow-xl ${compact ? 'px-2.5 py-1.5 min-w-[150px]' : 'px-3 py-2 min-w-[190px]'}`}
+      role="status"
+      aria-label={`${rush.label}: tips times ${RUSH_TIP_MULT}, ${rush.secondsLeft} seconds left`}
+    >
+      <span className="flex items-center gap-1.5">
+        <Flame className={`${compact ? 'w-4 h-4' : 'w-5 h-5'} text-yellow-200 fill-yellow-300 shrink-0`} />
+        <span className={`font-display font-extrabold text-white leading-none ${compact ? 'text-[13px]' : 'text-sm'}`}>{rush.label}</span>
+        <span className={`ml-auto font-mono-num font-extrabold text-white ${compact ? 'text-xs' : 'text-sm'}`}>{clock}</span>
+      </span>
+      <span className="flex items-center gap-1.5">
+        <span className="text-[11px] font-bold text-yellow-100 whitespace-nowrap">Tips ×{RUSH_TIP_MULT} · More guests</span>
+        <span className="block flex-1 h-1.5 rounded-full bg-black/30 overflow-hidden">
+          <span
+            className="block h-full bg-yellow-200 transition-[width] duration-1000 ease-linear"
+            style={{ width: `${Math.max(0, Math.min(100, (rush.secondsLeft / Math.max(1, rush.total)) * 100))}%` }}
+          />
+        </span>
+      </span>
     </div>
   );
 });

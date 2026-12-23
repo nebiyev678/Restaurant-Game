@@ -74,8 +74,8 @@ export const TutorialGuide: React.FC<TutorialGuideProps> = ({ step, isTouch, joy
       <div className="pointer-events-auto rounded-xl bg-slate-950/90 border border-amber-400/70 shadow-xl px-2.5 py-2 animate-slide-in">
         <div className="flex items-center gap-1.5">
           <span className="text-lg leading-none" aria-hidden>{s.icon}</span>
-          <p className="flex-1 min-w-0 font-display font-extrabold text-white text-[13px] leading-tight truncate">{s.title}</p>
-          <span className="shrink-0 font-mono-num text-[10px] font-bold text-amber-300">
+          <p className="flex-1 min-w-0 font-display font-extrabold text-white text-[14px] leading-tight truncate">{s.title}</p>
+          <span className="shrink-0 font-mono-num text-[11px] font-bold text-amber-300">
             {step + 1}/{GUIDE_STEPS.length}
           </span>
           {canFold && (
@@ -84,7 +84,7 @@ export const TutorialGuide: React.FC<TutorialGuideProps> = ({ step, isTouch, joy
             </button>
           )}
         </div>
-        <p className="mt-1 text-[11.5px] leading-snug text-slate-200">{(isTouch ? s.body.touch : s.body.desktop).replace('{side}', joystickSide)}</p>
+        <p className="mt-1 text-[13px] leading-snug text-slate-100">{(isTouch ? s.body.touch : s.body.desktop).replace('{side}', joystickSide)}</p>
 
         {s.advance === 'choose_side' && (
           <div className="mt-2 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Joystick side">

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TextureCache } from './dispose';
 
 /**
  * Kitchen interior kit: stainless and oak counters, a modern hood, ingredient shelves,
@@ -37,8 +38,9 @@ function tex(c: HTMLCanvasElement, srgb: boolean, rx: number, ry: number, aniso:
   return t;
 }
 
-const subwayTexCache = new Map<string, { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture }>();
-const terracottaTexCache = new Map<string, { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }>();
+// Back and left backsplashes each use one per room, so keep two rooms' worth
+const subwayTexCache = new TextureCache<{ map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture }>(4);
+const terracottaTexCache = new TextureCache<{ map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }>(2);
 
 /** Cream glazed subway tile (7.5 × 15 cm, running bond) with a bevel bump. Repeats per metre of wall. */
 export function createCreamSubwayTextures(widthM: number, heightM: number, aniso = 4) {
@@ -92,8 +94,6 @@ export function createCreamSubwayTextures(widthM: number, heightM: number, aniso
   const rx = widthM / 0.6;
   const ry = heightM / 0.6;
   const out = { map: tex(color.c, true, rx, ry, aniso), bumpMap: tex(bump.c, false, rx, ry, aniso) };
-  out.map.userData.keepAlive = true;
-  out.bumpMap.userData.keepAlive = true;
   subwayTexCache.set(key, out);
   return out;
 }
@@ -181,9 +181,6 @@ export function createTerracottaFloorTextures(widthM: number, depthM: number, an
     bumpMap: tex(bump.c, false, widthM, depthM, aniso),
     roughnessMap: tex(rough.c, false, widthM, depthM, aniso),
   };
-  out.map.userData.keepAlive = true;
-  out.bumpMap.userData.keepAlive = true;
-  out.roughnessMap.userData.keepAlive = true;
   terracottaTexCache.set(key, out);
   return out;
 }

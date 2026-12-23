@@ -70,6 +70,7 @@ import {
   SteamPuffs,
 } from './cozyDecor';
 import { buildFoodStreetPlots, foodStreetColliders } from './foodStreet';
+import { GUIDE_STEPS } from './tutorial';
 import {
   CAFE_THEMES,
   getEffectiveTheme,
@@ -87,6 +88,16 @@ import {
   DAILY_SPECIAL_BONUS,
   DAILY_SPECIAL_ORDER_CHANCE,
   getStreakMult,
+  DAY_CLOCK_RATE,
+  RUSH_EXTRA_OPEN_ORDERS,
+  RUSH_MIN_LEVEL,
+  RUSH_SPAWN_FACTOR,
+  RUSH_TIP_MULT,
+  RUSH_WARNING_SECONDS,
+  RushWindow,
+  getRushWindow,
+  getUpcomingRush,
+  playSecondsUntil,
   rollComboSize,
   getCleanlinessPatienceMult,
   getEarlyPatienceMult,
@@ -340,6 +351,10 @@ export interface EngineCallbacks {
   onLockedEquipmentTap?: (type: StationType) => void;
   /** Fired once when the in-game clock passes midnight during active play. */
   onDayEnded: () => void;
+  /** Rush hours: a rush is about to start, has started, or has ended (with what it brought in). */
+  onRushWarning?: (rush: RushWindow) => void;
+  onRushStarted?: (rush: RushWindow) => void;
+  onRushEnded?: (rush: RushWindow, result: { served: number; extraTips: number }) => void;
   /** Fired when a hired staff member finishes a task (cooking, serving, cleaning, checkout). */
   onStaffTaskDone: (staffId: string) => void;
 }
@@ -590,6 +605,8 @@ export class RestaurantWorldEngine {
   public static readonly MAX_QUALITY = 1.3;
   /** Machine the chef is walking to in order to pick up its finished dish. */
   private pendingTakeStation: StationType | null = null;
+  /** Machine whose sign (or order) was tapped from afar: the chef walks into its circle, then the cooking window opens. */
+  private pendingCook: { type: StationType; order: CustomerOrder | null } | null = null;
   /** Beginner tutorial: what the bouncing arrow points at, and the calm one-guest mode. */
   private guideTarget: GuideTargetKind | null = null;
   private guideMaxCustomers: number | null = null;
@@ -610,6 +627,12 @@ export class RestaurantWorldEngine {
   private staffAvoidBaseIdx = 1;
 
   private spawnTimer = 1.5;
+  /** Rush hours: the running rush (null = calm), the last rush window handled (`day:id`) and its results. */
+  private rush: RushWindow | null = null;
+  private rushKey: string | null = null;
+  private rushWarnedKey: string | null = null;
+  private rushServed = 0;
+  private rushExtraTips = 0;
   private deliveryTimer = 14;
   /** Last observed timeOfDay, used to detect the midnight rollover (including external jumps). */
   private lastTimeOfDay = -1;
@@ -959,6 +982,42 @@ export class RestaurantWorldEngine {
         this.pendingTakeStation = null;
       }
     }
+
+    // Chef walked over after tapping a machine sign from afar: open the cooking window on arrival
+    if (this.pendingCook) {
+      const { type, order } = this.pendingCook;
+      const st = this.stations.find((s) => s.type === type);
+      if (!st || this.inVehicle || this.heldRecipe) {
+        this.pendingCook = null;
+      } else if (Math.hypot(this.playerPos.x - st.x, this.playerPos.z - st.z) < RestaurantWorldEngine.STATION_COLLECT_RADIUS) {
+        this.pendingCook = null;
+        this.tapWalkTarget = null;
+        this.tapWaypoints = [];
+        // The order may have been served or have left while walking
+        const still = order && this.orders.includes(order) ? order : null;
+        this.callbacks.onCookRequested(type, still ?? this.orders.find((o) => this.remainingAtStation(o, type)) ?? null);
+      } else if (!this.tapWalkTarget) {
+        // The walk ended (blocked or cancelled) before reaching the circle
+        this.pendingCook = null;
+      }
+    }
+  }
+
+  /**
+   * Cooking at a machine happens standing in its circle (as the tutorial teaches). When its sign is
+   * tapped from further away, the chef first walks there; returns true when that walk was started.
+   * (Order bubbles and the order list keep cooking from anywhere: that's their quick-cook shortcut.)
+   */
+  private walkToCook(type: StationType, order: CustomerOrder | null): boolean {
+    if (this.inVehicle || this.heldRecipe) return false;
+    const st = this.stations.find((s) => s.type === type);
+    if (!st) return false;
+    if (Math.hypot(this.playerPos.x - st.x, this.playerPos.z - st.z) < RestaurantWorldEngine.STATION_COLLECT_RADIUS) return false;
+    this.pendingTakeStation = null;
+    this.setTapTarget(new THREE.Vector3(st.x, 0, st.z));
+    if (!this.tapWalkTarget) return false;
+    this.pendingCook = { type, order };
+    return true;
   }
 
   private placeDishOnStation(type: StationType, job: { recipeId: RecipeId; slot?: number; mesh?: THREE.Group }) {
@@ -1360,6 +1419,8 @@ export class RestaurantWorldEngine {
       }
     }
     const pending = this.orders.find((o) => this.remainingAtStation(o, type)) ?? null;
+    if (this.walkToCook(type, pending)) return;
+    this.pendingCook = null;
     this.callbacks.onCookRequested(type, pending);
   }
 
@@ -3416,6 +3477,16 @@ export class RestaurantWorldEngine {
         this.designPointerDown(e);
         return;
       }
+      // A primary pointer starts a new gesture with no other finger down. A finger whose "up" never
+      // arrived (lifted while the app was switching away, or over another layer) must not linger:
+      // it would turn every later one-finger drag into a two-finger twist that swings the camera.
+      if (e.isPrimary && activePointers.size > 0) {
+        activePointers.clear();
+        this.draggingCam = false;
+        camPointerId = null;
+        lastPinchDist = 0;
+        lastPinchAngle = lastPinchMidX = null;
+      }
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (activePointers.size === 1) {
         camPointerId = e.pointerId;
@@ -3470,7 +3541,8 @@ export class RestaurantWorldEngine {
       if (!this.draggingCam || e.pointerId !== camPointerId || this.titleMode) return;
       const dx = e.clientX - this.dragStart.x;
       const dy = e.clientY - this.dragStart.y;
-      if (Math.hypot(dx, dy) > 6) this.pointerMoved = true;
+      // Touch needs a more deliberate drag before the camera turns, so a slightly slipping tap stays a tap
+      if (Math.hypot(dx, dy) > (e.pointerType === 'touch' ? 12 : 6)) this.pointerMoved = true;
       if (this.pointerMoved) {
         this.camAzimuth -= dx * 0.0065;
         this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045, 0.35, 1.15);
@@ -3584,6 +3656,16 @@ export class RestaurantWorldEngine {
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
+    // Leaving the app mid-touch may never deliver the finger's "up": forget every pointer then
+    const forgetPointers = () => {
+      activePointers.clear();
+      this.draggingCam = false;
+      camPointerId = null;
+      lastPinchDist = 0;
+      lastPinchAngle = lastPinchMidX = null;
+    };
+    window.addEventListener('blur', forgetPointers);
+    document.addEventListener('visibilitychange', forgetPointers);
     dom.addEventListener('wheel', onWheel, { passive: true });
     dom.addEventListener('webglcontextlost', onContextLost);
     dom.addEventListener('webglcontextrestored', onContextRestored);
@@ -3599,6 +3681,8 @@ export class RestaurantWorldEngine {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('blur', forgetPointers);
+      document.removeEventListener('visibilitychange', forgetPointers);
       dom.removeEventListener('wheel', onWheel);
       dom.removeEventListener('webglcontextlost', onContextLost);
       dom.removeEventListener('webglcontextrestored', onContextRestored);
@@ -3608,6 +3692,9 @@ export class RestaurantWorldEngine {
   private cleanupListeners: () => void = () => {};
 
   private setTapTarget(target: THREE.Vector3) {
+    // Any new walk replaces a pending "open the cook window on arrival" from an earlier sign tap
+    // (walkToCook sets it again right after starting its own walk)
+    this.pendingCook = null;
     this.tapWalkTarget = target;
     this.tapWaypoints = [];
     this.tapWaypointIdx = 0;
@@ -3857,6 +3944,7 @@ export class RestaurantWorldEngine {
     });
     this.cookJobs.clear();
     this.pendingTakeStation = null;
+    this.pendingCook = null;
     this.clearHeldDish();
     this.parking?.clear();
     this.streakCount = 0;
@@ -3892,6 +3980,7 @@ export class RestaurantWorldEngine {
   public openCookForOrder(orderId: string) {
     const order = this.orders.find((o) => o.id === orderId && o.status === 'waiting');
     if (!order) return;
+    this.pendingCook = null;
     const nextRecipe = order.remaining[0] ?? order.recipeId;
     const def = RECIPES[nextRecipe];
     this.callbacks.onCookRequested(def.station, order);
@@ -4249,8 +4338,13 @@ export class RestaurantWorldEngine {
         prestigeTipMult *
         cashierTipMult *
         streakMult *
-        (1 + this.charmBonus.tips)
+        (1 + this.charmBonus.tips) *
+        (this.rush ? RUSH_TIP_MULT : 1)
     );
+    if (this.rush) {
+      this.rushServed += 1;
+      this.rushExtraTips += tip - Math.round(tip / RUSH_TIP_MULT);
+    }
 
     const repDelta =
       (order.archetype === 'critic' ? 0.12 : 0.04) *
@@ -4860,8 +4954,10 @@ export class RestaurantWorldEngine {
         this.forceSinglePassTransparents();
       }
       if (this.isTouch && this.renderer.shadowMap.enabled && !this.paused && !this.titleMode) {
+        // At most ~30 shadow refreshes a second: every 2nd frame at 60 FPS, every frame at 30 FPS.
+        // (20 a second made the shadows of walking characters visibly step behind them.)
         this.shadowUpdateTimer += dt;
-        if (this.shadowUpdateTimer >= 0.05) {
+        if (this.shadowUpdateTimer >= 0.03) {
           this.shadowUpdateTimer = 0;
           this.renderer.shadowMap.needsUpdate = true;
         }
@@ -4903,7 +4999,7 @@ export class RestaurantWorldEngine {
 
     // Gentle Day/Night Atmosphere Cycle
     if (!this.paused) {
-      save.timeOfDay = (save.timeOfDay + dt * 0.0045) % 1;
+      save.timeOfDay = (save.timeOfDay + dt * DAY_CLOCK_RATE) % 1;
     }
     this.updateAtmosphere(save.timeOfDay);
 
@@ -4917,6 +5013,7 @@ export class RestaurantWorldEngine {
       this.callbacks.onDayEnded();
     }
     this.lastTimeOfDay = save.timeOfDay;
+    if (!this.titleMode && !this.paused) this.updateRush();
 
     // Fountain water + lantern light pools + lit skyline windows (runs on title screen too)
     this.oldTown.update(dt, this.nightTarget);
@@ -5121,6 +5218,7 @@ export class RestaurantWorldEngine {
     if (hasDirectional) {
       this.tapWalkTarget = null;
       this.pendingTakeStation = null;
+      this.pendingCook = null;
       this.tapWaypoints = [];
       const sinA = Math.sin(this.camAzimuth);
       const cosA = Math.cos(this.camAzimuth);
@@ -5331,6 +5429,69 @@ export class RestaurantWorldEngine {
         }
       }
     }
+  }
+
+  /** Rush hours, run every simulation step: warning, start, end. */
+  private updateRush() {
+    const save = this.saveRef.current;
+    const eligible =
+      save.restaurantLevel >= RUSH_MIN_LEVEL && (save.guideStep ?? GUIDE_STEPS.length) >= GUIDE_STEPS.length;
+    const playerIn = !this.inVehicle && this.isInsideRestaurant(this.playerPos.x, this.playerPos.z);
+    const win = getRushWindow(save.timeOfDay);
+    const key = win ? `${save.dayNumber}:${win.id}` : null;
+
+    // Ended: the clock left the window (or a new day began)
+    if (this.rush && key !== this.rushKey) {
+      const ended = this.rush;
+      this.rush = null;
+      this.callbacks.onRushEnded?.(ended, { served: this.rushServed, extraTips: this.rushExtraTips });
+    }
+    // A new window: it starts only if the player is in the restaurant to enjoy it, otherwise it is skipped
+    if (win && key !== this.rushKey) {
+      this.rushKey = key;
+      if (eligible && playerIn) {
+        this.rush = win;
+        this.rushServed = 0;
+        this.rushExtraTips = 0;
+        // The first rush guest comes in right away
+        this.spawnTimer = Math.min(this.spawnTimer, 0.5);
+        this.callbacks.onRushStarted?.(win);
+      }
+    }
+    if (!win) this.rushKey = null;
+
+    // A few seconds' warning
+    const next = getUpcomingRush(save.timeOfDay, RUSH_WARNING_SECONDS);
+    const nextKey = next ? `${save.dayNumber}:${next.id}` : null;
+    if (next && eligible && playerIn && nextKey !== this.rushWarnedKey) {
+      this.rushWarnedKey = nextKey;
+      this.callbacks.onRushWarning?.(next);
+    }
+  }
+
+  /** For the HUD: the running rush and seconds left, or the one starting soon. */
+  private rushHud(): EngineHudSnapshot['rush'] {
+    const t = this.saveRef.current.timeOfDay;
+    if (this.rush) {
+      return {
+        id: this.rush.id,
+        label: this.rush.label,
+        icon: this.rush.icon,
+        active: true,
+        secondsLeft: Math.ceil(playSecondsUntil(t, this.rush.end)),
+        total: Math.round((this.rush.end - this.rush.start) / DAY_CLOCK_RATE),
+      };
+    }
+    const next = getUpcomingRush(t, RUSH_WARNING_SECONDS);
+    if (next && this.rushWarnedKey === `${this.saveRef.current.dayNumber}:${next.id}`) {
+      return { id: next.id, label: next.label, icon: next.icon, active: false, secondsLeft: Math.ceil(playSecondsUntil(t, next.start)), total: RUSH_WARNING_SECONDS };
+    }
+    return null;
+  }
+
+  /** True while a rush is running (for tests and the tester tools). */
+  public isRushActive(): boolean {
+    return this.rush !== null;
   }
 
   private isInsideRestaurant(x: number, z: number): boolean {
@@ -5759,14 +5920,14 @@ export class RestaurantWorldEngine {
     if (
       this.spawnTimer <= 0 &&
       this.customers.length + this.parking.inTransitCount() < (guideCap ?? maxCustomers) &&
-      openOrders < (guideCap ?? getMaxOpenOrders(save.restaurantLevel, helpers))
+      openOrders < (guideCap ?? getMaxOpenOrders(save.restaurantLevel, helpers) + (this.rush ? RUSH_EXTRA_OPEN_ORDERS : 0))
     ) {
       if (guideCap !== null && this.guideSpawnNow) {
         this.guideSpawnNow = false;
-        this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests);
+        this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests) * (this.rush ? RUSH_SPAWN_FACTOR : 1);
         this.spawnCustomer({ archetype: 'regular' });
       } else {
-      this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests);
+      this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests) * (this.rush ? RUSH_SPAWN_FACTOR : 1);
       // About 4 in 10 guests drive in and use the parking lot (if a bay is free)
       const seed = Math.floor(Math.random() * 1000);
       const archetype = this.rollArchetype();
@@ -6976,6 +7137,7 @@ export class RestaurantWorldEngine {
         mult: getStreakMult(this.streakCount),
         timeLeft: this.streakCount > 0 ? Math.max(0, this.streakTimer / STREAK_WINDOW) : 0,
       },
+      rush: this.rushHud(),
     });
   }
 

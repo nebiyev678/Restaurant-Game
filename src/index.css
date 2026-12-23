@@ -342,6 +342,60 @@ button,
   animation: rgTipIn 0.45s ease both;
 }
 
+/* Wrappers only matter on short landscape screens (below) */
+.rg-load__row,
+.rg-load__order {
+  display: contents;
+}
+/* Phone turned sideways: the portrait stack is taller than the screen, so the lamp goes,
+   the title moves up and the tip sits beside the ticket (keep in step with #boot-splash in index.html) */
+@media (orientation: landscape) and (max-height: 520px) {
+  .rg-load {
+    gap: 10px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .rg-load__lamp {
+    display: none;
+  }
+  .rg-load__brand {
+    margin-top: max(16px, 5vh);
+  }
+  .rg-load__title {
+    font-size: 40px;
+  }
+  .rg-load__subtitle {
+    margin-top: 6px;
+  }
+  .rg-load__row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 28px;
+  }
+  .rg-load__order {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+  }
+  .rg-load__ticket {
+    padding: 16px 16px 16px;
+    font-size: 12px;
+  }
+  .rg-load__ticket-head {
+    padding-bottom: 6px;
+    margin-bottom: 6px;
+  }
+  .rg-load__steps {
+    gap: 4px;
+  }
+  .rg-load__tip {
+    max-width: min(34vw, 260px);
+    min-height: 0;
+    text-align: left;
+  }
+}
+
 @keyframes rgLampGlow {
   0%, 100% { opacity: 0.85; }
   50% { opacity: 1; }
@@ -397,5 +451,20 @@ canvas:focus-visible {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* Title screen: keep the logo and subtitle below the phone's status bar and camera cutout
+   (the app is drawn edge to edge). Capacitor also sets --safe-area-inset-* on Android. */
+.title-safe {
+  --title-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --title-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  padding-top: max(1.5rem, calc(var(--title-safe-top) + 0.75rem));
+  padding-bottom: max(1.5rem, calc(var(--title-safe-bottom) + 0.75rem));
+}
+@media (min-width: 768px) {
+  .title-safe {
+    padding-top: max(2.5rem, calc(var(--title-safe-top) + 0.75rem));
+    padding-bottom: max(2.5rem, calc(var(--title-safe-bottom) + 0.75rem));
   }
 }

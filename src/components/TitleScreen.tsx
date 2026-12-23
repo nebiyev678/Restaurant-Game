@@ -6,7 +6,8 @@ import { isTouchDevice } from '../game/mobile';
 interface TitleScreenProps {
   hasSavedCareer: boolean;
   savedLevel: number;
-  savedWealth: number;
+  /** Restaurant cash, the same number as the money counter in the game. */
+  savedCash: number;
   onStart: () => void;
   onResetAndStart: () => void;
   /** Off while a dialog is open over the title, so Enter doesn't start the game behind it. */
@@ -16,11 +17,12 @@ interface TitleScreenProps {
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   hasSavedCareer,
   savedLevel,
-  savedWealth,
+  savedCash,
   onStart,
   onResetAndStart,
   keysEnabled = true,
 }) => {
+  const [isTouch] = React.useState(isTouchDevice);
   useEffect(() => {
     if (!keysEnabled) return;
     const onKey = (e: KeyboardEvent) => {
@@ -34,7 +36,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   }, [onStart, keysEnabled]);
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col justify-between p-6 md:p-10 pointer-events-none bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-slate-950/65">
+    <div className="title-safe fixed inset-0 z-30 flex flex-col justify-between px-6 md:px-10 pointer-events-none bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-slate-950/65">
       {/* Top Lockup over calm negative space */}
       <div className="max-w-xl pointer-events-auto">
         <div className="flex items-center gap-3.5 mb-3">
@@ -81,7 +83,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           >
             <Play className="w-5 h-5 fill-current" />
             {hasSavedCareer
-              ? `Continue Career · Lv ${savedLevel} ($${savedWealth.toLocaleString()})`
+              ? `Continue Career · Lv ${savedLevel} ($${savedCash.toLocaleString()})`
               : 'Start Culinary Career'}
           </button>
 
@@ -99,9 +101,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         <p className="text-xs sm:text-sm text-slate-300 font-medium tracking-wide">
-          {isTouchDevice()
-            ? 'Joystick Move · Tap Floor to Walk · Drag to Orbit'
-            : 'WASD / Joystick Move · Tap Floor to Walk · E / Space Interact · Drag to Orbit · Esc Pause'}
+          {isTouch
+            ? 'Joystick or Tap Floor to Walk · Tap Buttons to Cook & Serve · Drag to Turn · Pinch to Zoom'
+            : 'WASD / Click Floor to Walk · E / Space Interact · Drag to Orbit · Esc Pause'}
         </p>
       </div>
     </div>

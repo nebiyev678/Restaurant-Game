@@ -22,11 +22,16 @@ async function waitFor(page, fn, ms = 30000, arg) { const end = Date.now() + ms;
   await page.evaluate(() => { window.__simSteps = 3; });
 
   // E1 rapid taps on Quick Cook
-  await waitFor(page, () => [...document.querySelectorAll('button')].some((b) => /waiting/.test(b.getAttribute('aria-label') || '')), 40000);
+  // Machine signs are drawn inside the 3D scene: find one with a waiting order and tap it on screen
+  const waitingSign = () => window.__eng.hudBadges.hitBoxes.find((h) => h.data.kind === 'station' && !h.data.locked && (h.data.pendingCount ?? 0) > 0);
+  await waitFor(page, waitingSign, 40000);
   await page.evaluate(() => { window.__simSteps = 1; });
   const cash1 = (await L.state(page)).cash, jobs1 = await page.evaluate(() => window.__eng.cookJobs.size);
-  await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => /waiting/.test(b.getAttribute('aria-label') || ''))?.click());
-  await L.sleep(700);
+  const sign = await page.evaluate(() => { const h = window.__eng.hudBadges.hitBoxes.find((h) => h.data.kind === 'station' && !h.data.locked && (h.data.pendingCount ?? 0) > 0); const r = window.__eng.renderer.domElement.getBoundingClientRect(); return h && { x: r.left + (h.left + h.right) / 2, y: r.top + (h.top + h.bottom) / 2 }; });
+  if (sign) await page.touchscreen.tap(sign.x, sign.y);
+  // Tapping a machine sign from afar walks the chef into its circle first, then the cooking window opens
+  await waitFor(page, () => [...document.querySelectorAll('button')].some((b) => /^Quick Cook/.test(b.innerText.trim())), 12000);
+  await L.sleep(300);
   const taps = await page.evaluate(() => { let n = 0; for (let i = 0; i < 25; i++) { const q = [...document.querySelectorAll('button')].find((b) => /^Quick Cook/.test(b.innerText.trim())); if (q) { q.click(); n++; } } return n; });
   await L.sleep(800);
   const cash1b = (await L.state(page)).cash, jobs1b = await page.evaluate(() => window.__eng.cookJobs.size);
@@ -83,6 +88,9 @@ async function waitFor(page, fn, ms = 30000, arg) { const end = Date.now() + ms;
   await pB.addInitScript(([KEY, saved]) => { if (!sessionStorage.getItem('__p')) { sessionStorage.setItem('__p', '1'); localStorage.setItem(KEY, saved); } }, [KEY, saved]);
   await pB.goto(L.URL); await L.waitTitle(pB); await L.pressText(pB, /^Continue/, 1); await L.sleep(2500);
   const c6 = (await L.state(pB)).cash;
+  // The bonus pops up by itself only after a guest is served; open it from the gift icon in the top bar
+  await pB.evaluate(() => { const g = document.querySelector('button[aria-label="Daily bonus ready"]'); if (g && ![...document.querySelectorAll('button')].some((x) => /^Claim/.test(x.innerText.trim()))) g.click(); });
+  await L.sleep(800);
   const claims = await pB.evaluate(() => { let n = 0; for (let i = 0; i < 10; i++) { const b = [...document.querySelectorAll('button')].find((x) => /^Claim/.test(x.innerText.trim())); if (b) { b.click(); n++; } } return n; });
   await L.sleep(1200);
   const c6b = (await L.state(pB)).cash; const dl = await pB.evaluate(() => window.__eng.saveRef.current.dailyLogin);

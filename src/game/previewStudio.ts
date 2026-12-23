@@ -7,6 +7,10 @@
  *   image data URLs, so each item is drawn only once per session.
  * - When nothing needs it, the renderer and its GL context are released, which
  *   frees every GPU resource it uploaded without touching the main game renderer.
+ * - Nothing waits on the GPU: a fresh renderer gets a few frames to finish its start-up work
+ *   (context, lighting environment, shaders) before the first picture is read back, and
+ *   pictures are encoded off the main thread (toBlob). Reading back right away froze the game
+ *   for about a second whenever a menu full of pictures opened (Album at level 4, Staff, Kitchen).
  */
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -54,6 +58,8 @@ class PreviewStudio {
   private liveUsers = 0;
   private releaseTimer = 0;
   private failed = false;
+  /** Frames to wait after creating the renderer before reading pictures back from it. */
+  private warmFrames = 0;
 
   constructor() {
     // Bright, warm "food photo" lighting: strong key, soft fill and a cool rim to pop the edges
@@ -165,11 +171,14 @@ class PreviewStudio {
       // Neutral tone mapping keeps food colours rich (ACES washes reds and yellows out)
       r.toneMapping = THREE.NeutralToneMapping;
       r.toneMappingExposure = 1.05;
+      // Checking every shader for errors makes the CPU wait for the GPU to compile it
+      r.debug.checkShaderErrors = !import.meta.env.PROD;
       const pmrem = new THREE.PMREMGenerator(r);
       this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
       pmrem.dispose();
       this.scene.environment = this.envTexture;
       this.renderer = r;
+      this.warmFrames = 3;
       return r;
     } catch {
       this.failed = true;
@@ -200,15 +209,21 @@ class PreviewStudio {
     this.pumping = true;
     window.clearTimeout(this.releaseTimer);
     const step = () => {
-      const job = this.queue.shift();
-      if (!job) {
+      if (!this.queue.length) {
         this.pumping = false;
         this.scheduleRelease();
         return;
       }
-      let url = '';
+      const r = this.ensureRenderer();
+      // Let a new renderer's start-up work finish on the GPU before the first read-back
+      if (r && this.warmFrames > 0) {
+        this.warmFrames--;
+        requestAnimationFrame(step);
+        return;
+      }
+      const job = this.queue.shift()!;
+      let snapshot: HTMLCanvasElement | null = null;
       try {
-        const r = this.ensureRenderer();
         if (r) {
           const obj = job.build();
           const framing = this.frame(obj, job.opts.focus);
@@ -217,27 +232,54 @@ class PreviewStudio {
           this.scene.add(obj);
           r.render(this.scene, this.camera);
           this.scene.remove(obj);
-          url = job.opts.backdrop ? this.withBackdrop(r.domElement, job.size, job.opts.backdrop) : r.domElement.toDataURL('image/webp', 0.9);
+          snapshot = job.opts.backdrop ? this.withBackdrop(r.domElement, job.size, job.opts.backdrop) : r.domElement;
           // Only the picture is kept (cached by key): free the throwaway model's geometry
           disposeObject(obj);
         }
       } catch {
-        url = '';
+        snapshot = null;
       }
-      if (url) this.cache.set(job.key, url);
-      this.pending.delete(job.key);
-      job.resolve(url);
+      const finish = (url: string) => {
+        if (url) this.cache.set(job.key, url);
+        this.pending.delete(job.key);
+        job.resolve(url);
+      };
+      if (snapshot) PreviewStudio.encode(snapshot, job.opts.backdrop ? 0.92 : 0.9, finish);
+      else finish('');
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   }
 
+  /**
+   * Encodes a picture to an image URL. toBlob takes the snapshot now (so the WebGL canvas can be
+   * reused right after) but compresses it on a background thread; toDataURL is the fallback.
+   */
+  private static encode(canvas: HTMLCanvasElement, quality: number, done: (url: string) => void) {
+    const fallback = () => {
+      try {
+        done(canvas.toDataURL('image/webp', quality));
+      } catch {
+        done('');
+      }
+    };
+    if (typeof canvas.toBlob !== 'function' || typeof URL.createObjectURL !== 'function') {
+      fallback();
+      return;
+    }
+    try {
+      canvas.toBlob((blob) => (blob ? done(URL.createObjectURL(blob)) : fallback()), 'image/webp', quality);
+    } catch {
+      fallback();
+    }
+  }
+
   /** Draws the render on a glossy coloured disc, like an app icon. */
-  private withBackdrop(src: HTMLCanvasElement, size: number, [inner, outer]: [string, string]): string {
+  private withBackdrop(src: HTMLCanvasElement, size: number, [inner, outer]: [string, string]): HTMLCanvasElement {
     const c = document.createElement('canvas');
     c.width = c.height = size;
     const x = c.getContext('2d');
-    if (!x) return src.toDataURL('image/webp', 0.9);
+    if (!x) return src;
     const r = size / 2;
     const g = x.createRadialGradient(r * 0.8, r * 0.7, r * 0.1, r, r, r);
     g.addColorStop(0, inner);
@@ -268,7 +310,7 @@ class PreviewStudio {
     x.beginPath();
     x.arc(r, r, r - x.lineWidth / 2 - 1, 0, Math.PI * 2);
     x.stroke();
-    return c.toDataURL('image/webp', 0.92);
+    return c;
   }
 
   private scheduleRelease() {
@@ -282,7 +324,7 @@ class PreviewStudio {
       this.renderer.dispose();
       this.renderer.forceContextLoss();
       this.renderer = null;
-    }, 4000);
+    }, 15000);
   }
 }
 

@@ -36,7 +36,7 @@ export const DailyBonusModal: React.FC<DailyBonusModalProps> = ({
                 </h2>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-orange-500/15 border border-orange-400/40 text-xs font-mono-num font-bold text-orange-300">
                   <Flame className="w-3.5 h-3.5 text-orange-400 fill-orange-400" />
-                  {status.effectiveStreak} Day Streak
+                  {status.effectiveStreak > 0 ? `${status.effectiveStreak} Day Streak` : 'Start a streak'}
                 </span>
               </div>
               <p className="text-xs text-slate-300 mt-1">
