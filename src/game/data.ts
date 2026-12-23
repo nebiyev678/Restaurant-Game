@@ -15,6 +15,7 @@ import {
   EquipmentId,
   FranchiseDef,
   FurnitureDef,
+  GrandOpeningState,
   HiredStaff,
   HouseDef,
   MissionDef,
@@ -1475,6 +1476,68 @@ export function playSecondsUntil(timeOfDay: number, dayFraction: number): number
   return Math.max(0, (dayFraction - (timeOfDay - Math.floor(timeOfDay))) / DAY_CLOCK_RATE);
 }
 
+// ---------------------------------------------------------------------------
+// Grand Opening: a new restaurant opens with a burst of guests and a one-time
+// "serve your first 10 guests" goal. The first restaurant gets only the goal,
+// right after the beginner tutorial.
+// ---------------------------------------------------------------------------
+
+/** Guests to serve for the opening goal. */
+export const GRAND_OPENING_TARGET = 10;
+/** How long guests arrive faster after a new restaurant opens (play seconds). */
+export const GRAND_OPENING_BURST_SECONDS = 180;
+/** Time between guests during the opening burst (0.5 = twice as many). */
+export const GRAND_OPENING_SPAWN_FACTOR = 0.5;
+
+/** About twice a quick goal's reward at this level. */
+export function getGrandOpeningReward(restaurantLevel: number): number {
+  return 2 * (40 + Math.max(1, restaurantLevel) * 18);
+}
+
+/** The opening goal for `cuisine`, or null if that restaurant already had one. */
+export function createGrandOpening(
+  cuisine: CuisineId,
+  restaurantLevel: number,
+  given: CuisineId[] | undefined
+): { grandOpening: GrandOpeningState; grandOpeningsGiven: CuisineId[] } | null {
+  const list = given ?? [];
+  if (list.includes(cuisine)) return null;
+  return {
+    grandOpening: { cuisine, served: 0, target: GRAND_OPENING_TARGET, reward: getGrandOpeningReward(restaurantLevel) },
+    grandOpeningsGiven: [...list, cuisine],
+  };
+}
+
+/** One guest served: counts only in the restaurant the goal belongs to, and never past the target. */
+export function advanceGrandOpening(go: GrandOpeningState | null | undefined, activeCuisine: CuisineId): GrandOpeningState | null {
+  if (!go) return null;
+  if (go.cuisine !== activeCuisine || go.served >= go.target) return go;
+  return { ...go, served: go.served + 1 };
+}
+
+/** A saved opening goal, checked (anything broken is dropped). */
+export function sanitizeGrandOpening(v: unknown): GrandOpeningState | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.cuisine !== 'string' || !CUISINES[o.cuisine as CuisineId]) return null;
+  const n = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? Math.floor(x) : null);
+  const served = n(o.served);
+  const target = n(o.target);
+  const reward = n(o.reward);
+  if (served === null || target === null || target < 1 || reward === null) return null;
+  return { cuisine: o.cuisine as CuisineId, served: Math.min(served, target), target, reward };
+}
+
+/**
+ * The first restaurant's opening goal, given when a new player finishes or skips the tutorial.
+ * Players who have already served 10 guests (or replay the tutorial later) don't get it.
+ */
+export function withFirstRestaurantGoal(s: SaveState): SaveState {
+  if (s.activeCuisine !== 'bistro' || s.grandOpening || s.stats.customersServed >= GRAND_OPENING_TARGET) return s;
+  const g = createGrandOpening('bistro', s.restaurantLevel, s.grandOpeningsGiven);
+  return g ? { ...s, ...g } : s;
+}
+
 /** Orders to serve in one in-game day for 2 stars (3 stars needs 30% more). */
 export function getDailyStarTarget(restaurantLevel: number): number {
   return Math.round(6 + restaurantLevel * 1.2);
@@ -2053,6 +2116,7 @@ export function createInitialSaveState(): SaveState {
     activeCuisine: 'bistro',
     ownedRestaurants: [],
     album: createEmptyAlbum(),
+    grandOpeningsGiven: [],
   };
 }
 

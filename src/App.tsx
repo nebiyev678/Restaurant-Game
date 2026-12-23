@@ -38,6 +38,7 @@ import {
   Wallet,
   ZoomIn,
   ZoomOut,
+  X,
 } from 'lucide-react';
 import { CookingMiniGame } from './components/CookingMiniGame';
 import { DailyBonusModal } from './components/DailyBonusModal';
@@ -106,6 +107,10 @@ import {
   getChallengeBonusReward,
   getDailyStarTarget,
   RUSH_TIP_MULT,
+  advanceGrandOpening,
+  createGrandOpening,
+  sanitizeGrandOpening,
+  withFirstRestaurantGoal,
   RUSH_WARNING_SECONDS,
   RUSH_WINDOWS,
   RUSH_MIN_LEVEL,
@@ -280,6 +285,11 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean; wasReset?: 
         recipeMastery: { ...(parsed.recipeMastery ?? {}) },
         dailyChallenges: parsed.dailyChallenges?.items ? parsed.dailyChallenges : base.dailyChallenges,
         totalStars: typeof parsed.totalStars === 'number' ? parsed.totalStars : 0,
+        // Grand Opening goal: anything broken in it is dropped; older saves have none
+        grandOpening: sanitizeGrandOpening(parsed.grandOpening),
+        grandOpeningsGiven: Array.isArray(parsed.grandOpeningsGiven)
+          ? parsed.grandOpeningsGiven.filter((id) => typeof id === 'string' && !!CUISINES[id])
+          : [],
         // Guided tutorial: players who already know the game skip it
         guideStep:
           typeof parsed.guideStep === 'number'
@@ -405,6 +415,7 @@ export default function App() {
   const dayEndedRef = useRef<() => void>(() => {});
   const rushEventRef = useRef<(kind: 'warning' | 'start' | 'end', rush: RushWindow, result?: { served: number; extraTips: number }) => void>(() => {});
   const albumDropRef = useRef<(items: RecipeId[]) => void>(() => {});
+  const openingBurstEndRef = useRef<() => void>(() => {});
   const guideEventRef = useRef<(ev: GuideAdvance) => void>(() => {});
   const albumGrantRef = useRef<(cards: AlbumCardDef[]) => void>(() => {});
   const staffTaskDoneRef = useRef<(staffId: string) => void>(() => {});
@@ -554,6 +565,7 @@ export default function App() {
             restaurantLevel: nextLevel,
             reputation: Math.min(5.0, Math.max(1.0, prev.reputation + repDelta)),
             tutorialStep: nextTut,
+            grandOpening: advanceGrandOpening(prev.grandOpening, prev.activeCuisine),
             stats: {
               ...prev.stats,
               customersServed: prev.stats.customersServed + 1,
@@ -679,6 +691,7 @@ export default function App() {
       onRushWarning: (rush) => rushEventRef.current('warning', rush),
       onRushStarted: (rush) => rushEventRef.current('start', rush),
       onRushEnded: (rush, result) => rushEventRef.current('end', rush, result),
+      onOpeningBurstEnded: () => openingBurstEndRef.current(),
       onStaffTaskDone: (staffId) => staffTaskDoneRef.current(staffId),
     };
 
@@ -1011,6 +1024,9 @@ export default function App() {
     [commitSave, showToast]
   );
 
+  // --- Grand Opening: welcome card + arrow after a new restaurant opens (until the first serve) ---
+  const [openingWelcome, setOpeningWelcome] = useState<CuisineId | null>(null);
+
   // --- Guided beginner tutorial ---
   const [showHowTo, setShowHowTo] = useState(false);
   const [lockedSheet, setLockedSheet] = useState<FeatureId | null>(null);
@@ -1026,12 +1042,15 @@ export default function App() {
   };
   const tutorialOn = !guideDone && screen === 'playing';
   const guideDef = GUIDE_STEPS[guideStep];
+  const openingGuideOn = !!openingWelcome && openingWelcome === save.activeCuisine && screen === 'playing' && !tutorialOn;
 
   const advanceGuide = useCallback(
     (from: number) => {
       commitSave((prev) =>
         prev.guideStep === from
-          ? { ...prev, guideStep: from + 1 >= GUIDE_STEPS.length ? TUTORIAL_DONE : from + 1 }
+          ? from + 1 >= GUIDE_STEPS.length
+            ? withFirstRestaurantGoal({ ...prev, guideStep: TUTORIAL_DONE })
+            : { ...prev, guideStep: from + 1 }
           : prev
       );
       sound.playClick();
@@ -1045,7 +1064,7 @@ export default function App() {
     if (def && def.advance === ev) advanceGuide(st);
   };
   const skipTutorial = useCallback(() => {
-    commitSave((prev) => ({ ...prev, guideStep: TUTORIAL_DONE }));
+    commitSave((prev) => withFirstRestaurantGoal({ ...prev, guideStep: TUTORIAL_DONE }));
   }, [commitSave]);
   const replayTutorial = useCallback(() => {
     setShowHowTo(false);
@@ -1060,9 +1079,9 @@ export default function App() {
     if (tutorialOn && guideDef) {
       engine.setGuide(guideDef.target, { maxCustomers: guideDef.maxCustomers, spawnNow: guideDef.maxCustomers > 0 });
     } else {
-      engine.setGuide(null, { maxCustomers: null });
+      engine.setGuide(openingGuideOn ? 'opening' : null, { maxCustomers: null });
     }
-  }, [tutorialOn, guideStep, guideDef]);
+  }, [tutorialOn, guideStep, guideDef, openingGuideOn]);
 
   // Steps that finish by doing something in the world
   const moveStartRef = useRef<{ x: number; z: number } | null>(null);
@@ -1277,8 +1296,11 @@ export default function App() {
     const unlocked = Array.from(new Set([...s.unlockedRecipes, ...next.starters]));
     const menu = getMenuRecipes({ activeCuisine: next.id, unlockedRecipes: unlocked });
     const special = pickDailySpecial(s.dayNumber, menu, null);
+    // Grand Opening (once per restaurant): extra guests for a few minutes and a "serve 10" goal
+    const opening = createGrandOpening(next.id, s.restaurantLevel, s.grandOpeningsGiven);
     commitSave((prev) => ({
       ...prev,
+      ...(opening ?? {}),
       activeCuisine: next.id,
       ownedRestaurants: prev.ownedRestaurants.includes(prev.activeCuisine)
         ? prev.ownedRestaurants
@@ -1301,7 +1323,8 @@ export default function App() {
         ),
       },
     }));
-    engineRef.current?.startNewRestaurant();
+    engineRef.current?.startNewRestaurant({ grandOpening: !!opening });
+    setOpeningWelcome(opening ? next.id : null);
     setShowGrandOpening(false);
     setDrawerTab('none');
     sound.playLevelUp();
@@ -1310,6 +1333,40 @@ export default function App() {
     // Opening gift: three album cards from the new country
     window.setTimeout(() => grantAlbumCards(rollAlbumCards(3, next.id, [], Math.random, { minRarity: 'rare' })), 1200);
   }, [commitSave, showToast, grantAlbumCards]);
+
+  // --- Grand Opening goal: progress, reward, and the end of the extra-guests burst ---
+  const opening = save.grandOpening && save.grandOpening.cuisine === save.activeCuisine ? save.grandOpening : null;
+  const openingServed = opening?.served ?? 0;
+  const openingDone = !!opening && opening.served >= opening.target;
+  useEffect(() => {
+    if (openingServed > 0) setOpeningWelcome(null);
+  }, [openingServed]);
+  useEffect(() => {
+    if (!openingDone) return;
+    const timer = window.setTimeout(() => {
+      const go = saveRef.current.grandOpening;
+      if (!go || go.served < go.target) return;
+      const place = CUISINES[go.cuisine];
+      commitSave((prev) => ({
+        ...prev,
+        grandOpening: null,
+        restaurantCash: prev.restaurantCash + go.reward,
+        totalEarned: prev.totalEarned + go.reward,
+      }));
+      setOpeningWelcome(null);
+      sound.playLevelUp();
+      haptic(HAPTIC.levelUp);
+      pushPopup(`Grand Opening! +$${go.reward.toLocaleString()}`, 'amber');
+      showToast('🎉 Grand Opening complete!', `+$${go.reward.toLocaleString()} for your first ${go.target} guests at ${place.name}`);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [openingDone, commitSave, pushPopup, showToast]);
+  openingBurstEndRef.current = () => {
+    const go = saveRef.current.grandOpening;
+    const left = go && go.cuisine === saveRef.current.activeCuisine ? go.target - go.served : 0;
+    sound.playCash();
+    showToast('🎉 Opening rush over!', left > 0 ? `Guests now come at the normal pace. Serve ${left} more for the opening reward.` : 'Guests now come at the normal pace.');
+  };
 
   // --- Tester tools (hidden in Settings): jump straight to any restaurant to check its dishes and look ---
   const handleTesterJumpToCuisine = useCallback(
@@ -2309,8 +2366,9 @@ export default function App() {
                 {drawerTab === 'none' && !dayReport && !showStatus && (
                   <div className="shrink-0 flex flex-col items-end gap-1 pointer-events-none">
                     <RushBanner store={hudStore} compact={compact} />
+                    {opening && !openingDone && <OpeningBanner store={hudStore} compact={compact} served={opening.served} target={opening.target} />}
                     <StreakMeter store={hudStore} compact={compact} />
-                    {guideDone && !rushRunning && (
+                    {guideDone && !rushRunning && !(opening && !openingDone) && (
                       <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={compact} />
                     )}
                     {canOpenNext && nextCuisine && (
@@ -2552,8 +2610,9 @@ export default function App() {
             >
               {/* Serving streak meter: tips multiply while you keep serving */}
               <RushBanner store={hudStore} compact={false} />
+              {opening && !openingDone && <OpeningBanner store={hudStore} compact={false} served={opening.served} target={opening.target} />}
               <StreakMeter store={hudStore} compact={false} />
-              {guideDone && !rushRunning && (
+              {guideDone && !rushRunning && !(opening && !openingDone) && (
                 <QuickGoalChip state={save.quickGoals} special={save.dailySpecial} flash={goalFlash} compact={false} />
               )}
               {save.dailySpecial && guideDone && (
@@ -3061,7 +3120,16 @@ export default function App() {
           onHowToPlay={() => setShowHowTo(true)}
         />
       )}
-      {tutorialOn && drawerTab === 'none' && !cookModal && <LiveGuidePointer store={hudStore} />}
+      {(tutorialOn || openingGuideOn) && drawerTab === 'none' && !cookModal && <LiveGuidePointer store={hudStore} />}
+      {openingGuideOn && opening && drawerTab === 'none' && !cookModal && (
+        <OpeningWelcome
+          flag={CUISINES[opening.cuisine].flag}
+          name={CUISINES[opening.cuisine].name}
+          target={opening.target}
+          compact={compact}
+          onClose={() => setOpeningWelcome(null)}
+        />
+      )}
       {lockedSheet && (
         <Overlay onClose={() => setLockedSheet(null)}>
           <FeatureLockedSheet feature={lockedSheet} restaurantLevel={save.restaurantLevel} xp={save.xp} onClose={() => setLockedSheet(null)} />
@@ -3457,6 +3525,55 @@ const RushBanner = memo(function RushBanner({ store, compact }: { store: HudStor
     </div>
   );
 });
+
+/** Grand Opening goal ("Serve 10 guests 3/10") with the extra-guests timer while it runs. */
+const OpeningBanner = memo(function OpeningBanner({ store, compact, served, target }: { store: HudStore; compact: boolean; served: number; target: number }) {
+  const burst = useHudSelector(store, (s) => s.opening ?? null, shallowEqual);
+  const clock = burst ? `${Math.floor(burst.secondsLeft / 60)}:${String(burst.secondsLeft % 60).padStart(2, '0')}` : '';
+  return (
+    <div
+      className={`flex flex-col gap-1 rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 border border-fuchsia-200 shadow-xl ${compact ? 'px-2.5 py-1.5 min-w-[150px]' : 'px-3 py-2 min-w-[190px]'}`}
+      role="status"
+      aria-label={`Grand Opening: ${served} of ${target} guests served${burst ? `, extra guests for ${burst.secondsLeft} more seconds` : ''}`}
+    >
+      <span className="flex items-center gap-1.5">
+        <span aria-hidden>🎉</span>
+        <span className={`font-display font-extrabold text-white leading-none ${compact ? 'text-[13px]' : 'text-sm'}`}>Grand Opening</span>
+        {burst && <span className={`ml-auto font-mono-num font-extrabold text-white ${compact ? 'text-xs' : 'text-sm'}`}>{clock}</span>}
+      </span>
+      <span className="flex items-center gap-1.5">
+        <span className="text-[11px] font-bold text-fuchsia-100 whitespace-nowrap">
+          Serve {target} guests · <span className="font-mono-num">{served}/{target}</span>
+        </span>
+        <span className="block flex-1 min-w-6 h-1.5 rounded-full bg-black/30 overflow-hidden">
+          <span className="block h-full bg-yellow-200 transition-[width] duration-500" style={{ width: `${Math.min(100, (served / Math.max(1, target)) * 100)}%` }} />
+        </span>
+      </span>
+    </div>
+  );
+});
+
+/** Grand Opening welcome card (tutorial-card style); goes away after the first serve or when closed. */
+function OpeningWelcome({ flag, name, target, compact, onClose }: { flag: string; name: string; target: number; compact: boolean; onClose: () => void }) {
+  // On phones it sits below the Grand Opening banner in the top-right column
+  const top = compact ? 'calc(max(0.5rem, env(safe-area-inset-top)) + 8.4rem)' : '5.25rem';
+  return (
+    <div className="fixed z-30 left-1/2 -translate-x-1/2 pointer-events-none w-[min(86vw,330px)]" style={{ top }} role="dialog" aria-label={`Grand Opening at ${name}`}>
+      <div className="pointer-events-auto rounded-xl bg-slate-950/90 border border-fuchsia-400/80 shadow-xl px-2.5 py-2 animate-slide-in">
+        <div className="flex items-center gap-1.5">
+          <span className="text-lg leading-none" aria-hidden>{flag}</span>
+          <p className="flex-1 min-w-0 font-display font-extrabold text-white text-[14px] leading-tight truncate">Grand Opening at {name}!</p>
+          <button onClick={onClose} className="shrink-0 -mr-1 p-1 text-slate-400 hover:text-white cursor-pointer" aria-label="Close Grand Opening tip">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <p className="mt-1 text-[13px] leading-snug text-slate-100">
+          Your first guests are on the way. Follow the arrow and serve {target} guests to celebrate!
+        </p>
+      </div>
+    </div>
+  );
+}
 
 /** Serving streak meter: tips multiply while you keep serving. */
 const StreakMeter = memo(function StreakMeter({ store, compact }: { store: HudStore; compact: boolean }) {
