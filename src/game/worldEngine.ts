@@ -92,6 +92,8 @@ import {
   RUSH_EXTRA_OPEN_ORDERS,
   RUSH_MIN_LEVEL,
   RUSH_SPAWN_FACTOR,
+  GRAND_OPENING_BURST_SECONDS,
+  GRAND_OPENING_SPAWN_FACTOR,
   RUSH_TIP_MULT,
   RUSH_WARNING_SECONDS,
   RushWindow,
@@ -316,7 +318,7 @@ interface SimParticle {
 }
 
 /** Things the beginner-tutorial arrow can point at. */
-export type GuideTargetKind = 'customer' | 'station' | 'serve' | 'dirty_table';
+export type GuideTargetKind = 'customer' | 'station' | 'serve' | 'dirty_table' | 'opening';
 
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: EngineHudSnapshot) => void;
@@ -355,6 +357,8 @@ export interface EngineCallbacks {
   onRushWarning?: (rush: RushWindow) => void;
   onRushStarted?: (rush: RushWindow) => void;
   onRushEnded?: (rush: RushWindow, result: { served: number; extraTips: number }) => void;
+  /** Grand Opening: the burst of extra guests after a new restaurant opened is over. */
+  onOpeningBurstEnded?: () => void;
   /** Fired when a hired staff member finishes a task (cooking, serving, cleaning, checkout). */
   onStaffTaskDone: (staffId: string) => void;
 }
@@ -633,6 +637,10 @@ export class RestaurantWorldEngine {
   private rushWarnedKey: string | null = null;
   private rushServed = 0;
   private rushExtraTips = 0;
+  /** Grand Opening: play seconds of extra guests left after a new restaurant opened (0 = none). */
+  private openingBurst = 0;
+  /** Grand Opening: the first guest walks in (a car would take longer to arrive). */
+  private openingWalkIn = false;
   private deliveryTimer = 14;
   /** Last observed timeOfDay, used to detect the midnight rollover (including external jumps). */
   private lastTimeOfDay = -1;
@@ -1083,8 +1091,10 @@ export class RestaurantWorldEngine {
 
   /** World point (ground x/z) and arrow height for the current tutorial target. */
   private resolveGuideTarget(): { x: number; z: number; y: number; ringX?: number; ringZ?: number } | null {
-    const t = this.guideTarget;
+    let t = this.guideTarget;
     if (!t) return null;
+    // Grand Opening: point at the guest, then the machine for their dish, then the guest again to serve
+    if (t === 'opening') t = this.heldRecipe ? 'serve' : this.cookJobs.size > 0 || this.orders.length > 0 ? 'station' : 'customer';
     if (t === 'customer' || t === 'serve') {
       let order = this.orders[0];
       if (t === 'serve' && this.heldRecipe) order = this.orders.find((o) => this.orderNeeds(o, this.heldRecipe!)) ?? order;
@@ -3923,10 +3933,11 @@ export class RestaurantWorldEngine {
   }
 
   /**
-   * Opening a new restaurant: guests, orders and dishes from the old menu are cleared,
-   * and the chef steps out onto the piazza to admire the new sign.
+   * Opening a new restaurant: guests, orders and dishes from the old menu are cleared and the
+   * chef starts inside, ready for the first guests. With `grandOpening`, guests come faster for a
+   * few minutes and the first one walks in right away.
    */
-  public startNewRestaurant() {
+  public startNewRestaurant(opts: { grandOpening?: boolean } = {}) {
     for (const c of this.customers) {
       this.scene.remove(c.mesh.root);
       this.releaseGuestModel(c.mesh, c.archetype, c.seed ?? 0);
@@ -3950,11 +3961,30 @@ export class RestaurantWorldEngine {
     this.streakCount = 0;
     this.streakTimer = 0;
     if (!this.inVehicle) {
-      this.playerPos.set(8.2, 0, 0);
+      // The same spot inside the dining room where a new game starts, facing the kitchen
+      this.playerPos.set(-2.4, 0, 1.0);
       this.playerParts.root.position.copy(this.playerPos);
-      this.camAzimuth = Math.PI / 2;
+      this.camAzimuth = Math.PI * 0.25;
     }
+    this.openingBurst = opts.grandOpening ? GRAND_OPENING_BURST_SECONDS : 0;
+    this.openingWalkIn = !!opts.grandOpening;
+    if (opts.grandOpening) this.spawnTimer = Math.min(this.spawnTimer, 0.5);
     this.syncDynamicWorld(true);
+  }
+
+  /** Time between guests is multiplied by this: shorter during a rush or the opening burst. */
+  private spawnFactor(): number {
+    return Math.min(this.rush ? RUSH_SPAWN_FACTOR : 1, this.openingBurst > 0 ? GRAND_OPENING_SPAWN_FACTOR : 1);
+  }
+
+  /** Grand Opening burst countdown (play time only). */
+  private updateOpening(dt: number) {
+    if (this.openingBurst <= 0) return;
+    this.openingBurst -= dt;
+    if (this.openingBurst <= 0) {
+      this.openingBurst = 0;
+      this.callbacks.onOpeningBurstEnded?.();
+    }
   }
 
   /** Swaps the simple player body for the rigged 3D mascot chef once it has loaded. */
@@ -5013,7 +5043,10 @@ export class RestaurantWorldEngine {
       this.callbacks.onDayEnded();
     }
     this.lastTimeOfDay = save.timeOfDay;
-    if (!this.titleMode && !this.paused) this.updateRush();
+    if (!this.titleMode && !this.paused) {
+      this.updateRush();
+      this.updateOpening(dt);
+    }
 
     // Fountain water + lantern light pools + lit skyline windows (runs on title screen too)
     this.oldTown.update(dt, this.nightTarget);
@@ -5924,14 +5957,15 @@ export class RestaurantWorldEngine {
     ) {
       if (guideCap !== null && this.guideSpawnNow) {
         this.guideSpawnNow = false;
-        this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests) * (this.rush ? RUSH_SPAWN_FACTOR : 1);
+        this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests) * this.spawnFactor();
         this.spawnCustomer({ archetype: 'regular' });
       } else {
-      this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests) * (this.rush ? RUSH_SPAWN_FACTOR : 1);
+      this.spawnTimer = getCustomerSpawnInterval(save.restaurantLevel, save.reputation, helpers) * (1 - this.charmBonus.guests) * this.spawnFactor();
       // About 4 in 10 guests drive in and use the parking lot (if a bay is free)
       const seed = Math.floor(Math.random() * 1000);
       const archetype = this.rollArchetype();
-      const byCar = Math.random() < 0.4 && this.hasFreeTableOrTakeaway() && this.parking.trySpawnCar(archetype, seed);
+      const byCar = !this.openingWalkIn && Math.random() < 0.4 && this.hasFreeTableOrTakeaway() && this.parking.trySpawnCar(archetype, seed);
+      this.openingWalkIn = false;
       if (!byCar) this.spawnCustomer({ archetype, seed });
       }
     }
@@ -7138,6 +7172,7 @@ export class RestaurantWorldEngine {
         timeLeft: this.streakCount > 0 ? Math.max(0, this.streakTimer / STREAK_WINDOW) : 0,
       },
       rush: this.rushHud(),
+      opening: this.openingBurst > 0 ? { secondsLeft: Math.ceil(this.openingBurst), total: GRAND_OPENING_BURST_SECONDS } : null,
     });
   }
 

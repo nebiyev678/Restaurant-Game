@@ -499,6 +499,18 @@ export interface SaveState {
   ownedRestaurants: CuisineId[];
   /** Recipe album collection. */
   album: AlbumState;
+  /** One-time opening goal of a restaurant ("Serve your first 10 guests"); null when none is running. */
+  grandOpening?: GrandOpeningState | null;
+  /** Restaurants that already had their opening goal (each gets it once). */
+  grandOpeningsGiven?: CuisineId[];
+}
+
+/** Grand Opening goal: serve `target` guests in `cuisine` for a one-time cash reward. */
+export interface GrandOpeningState {
+  cuisine: CuisineId;
+  served: number;
+  target: number;
+  reward: number;
 }
 
 /** A short goal that takes a minute or two; finishing it immediately reveals the next one. */
@@ -640,6 +652,8 @@ export interface EngineHudSnapshot {
   nextAction?: NextAction | null;
   /** Rush hours: running (active) with seconds left, or starting in `secondsLeft` (warning); null when calm. */
   rush?: { id: 'lunch' | 'dinner'; label: string; icon: string; active: boolean; secondsLeft: number; total: number } | null;
+  /** Grand Opening: extra guests for `secondsLeft` more seconds after a new restaurant opens; null otherwise. */
+  opening?: { secondsLeft: number; total: number } | null;
 }
 
 export type NextActionKind = 'serve' | 'pass' | 'take' | 'cook' | 'wait' | 'clean' | 'unlock';
