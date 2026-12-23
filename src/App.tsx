@@ -3013,6 +3013,7 @@ export default function App() {
           cappedMinutes={offlineReward.cappedMinutes}
           amount={offlineReward.amount}
           franchiseCount={save.ownedFranchises.length}
+          restaurantCount={(save.ownedRestaurants ?? []).filter((id) => (CUISINES[id]?.passivePerMin ?? 0) > 0).length}
           onClaim={handleClaimOfflineReward}
         />
         </Overlay>

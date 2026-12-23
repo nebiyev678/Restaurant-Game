@@ -1399,6 +1399,7 @@ export class RestaurantWorldEngine {
     }
     const pending = this.orders.find((o) => this.remainingAtStation(o, type)) ?? null;
     if (this.walkToCook(type, pending)) return;
+    this.pendingCook = null;
     this.callbacks.onCookRequested(type, pending);
   }
 
@@ -3670,6 +3671,9 @@ export class RestaurantWorldEngine {
   private cleanupListeners: () => void = () => {};
 
   private setTapTarget(target: THREE.Vector3) {
+    // Any new walk replaces a pending "open the cook window on arrival" from an earlier sign tap
+    // (walkToCook sets it again right after starting its own walk)
+    this.pendingCook = null;
     this.tapWalkTarget = target;
     this.tapWaypoints = [];
     this.tapWaypointIdx = 0;
@@ -3955,6 +3959,7 @@ export class RestaurantWorldEngine {
   public openCookForOrder(orderId: string) {
     const order = this.orders.find((o) => o.id === orderId && o.status === 'waiting');
     if (!order) return;
+    this.pendingCook = null;
     const nextRecipe = order.remaining[0] ?? order.recipeId;
     const def = RECIPES[nextRecipe];
     this.callbacks.onCookRequested(def.station, order);

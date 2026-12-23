@@ -7,6 +7,8 @@ interface WelcomeBackModalProps {
   cappedMinutes: number;
   amount: number;
   franchiseCount: number;
+  /** Owned restaurants that earn passive income (offline earnings also come from these). */
+  restaurantCount?: number;
   onClaim: () => void;
 }
 
@@ -21,12 +23,25 @@ function formatDuration(minutes: number): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
-/** Shown on resume when franchises earned passive income while the app was closed. */
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** Who earned the money: only name what the player actually owns (never "0 franchises"). */
+function earnersText(franchises: number, restaurants: number): string {
+  if (restaurants > 0 && franchises > 0) {
+    return `Your ${plural(restaurants, 'restaurant')} and ${plural(franchises, 'franchise')} kept serving while you were away.`;
+  }
+  if (franchises > 0) return `Your ${plural(franchises, 'franchise')} kept serving while you were away.`;
+  if (restaurants > 0) return `Your ${plural(restaurants, 'restaurant')} kept serving while you were away.`;
+  return 'Your business kept earning while you were away.';
+}
+
+/** Shown on resume when franchises or owned restaurants earned passive income while the app was closed. */
 export const WelcomeBackModal: React.FC<WelcomeBackModalProps> = ({
   minutesAway,
   cappedMinutes,
   amount,
   franchiseCount,
+  restaurantCount = 0,
   onClaim,
 }) => {
   const capped = minutesAway > cappedMinutes;
@@ -38,10 +53,7 @@ export const WelcomeBackModal: React.FC<WelcomeBackModalProps> = ({
             <Building2 className="w-7 h-7 text-emerald-300" />
           </div>
           <h2 className="font-display text-xl font-extrabold text-white">Welcome Back, Chef!</h2>
-          <p className="text-xs text-slate-300 mt-1.5">
-            Your {franchiseCount} franchise{franchiseCount === 1 ? '' : 's'} kept serving while you
-            were away.
-          </p>
+          <p className="text-xs text-slate-300 mt-1.5">{earnersText(franchiseCount, restaurantCount)}</p>
         </div>
 
         <div className="px-5 pb-5 space-y-3">
@@ -56,7 +68,7 @@ export const WelcomeBackModal: React.FC<WelcomeBackModalProps> = ({
               +${amount.toLocaleString()}
             </p>
             <p className="text-[10px] text-slate-500 mt-0.5">
-              {Math.round(OFFLINE_EFFICIENCY * 100)}% of normal franchise income
+              {Math.round(OFFLINE_EFFICIENCY * 100)}% of normal income
               {capped ? ` · capped at ${OFFLINE_CAP_MINUTES / 60}h` : ''}
             </p>
           </div>
