@@ -182,3 +182,18 @@ export const GUIDE_STEPS: GuideStep[] = [
     buttonLabel: 'Start playing',
   },
 ];
+
+/**
+ * Tutorial step to resume at when a saved game is loaded. The save keeps the step but not the live
+ * restaurant (the dish on the machine, the dish in the chef's hands, the guest), so steps that need
+ * those would point at nothing ("Collect it from the machine" with nothing cooking). They go back to
+ * the guest arriving, and the cook → collect → serve run plays again from there.
+ */
+export function resumeGuideStep(step: number): number {
+  const id = GUIDE_STEPS[step]?.id;
+  if (id === 'collect' || id === 'serve') {
+    const back = GUIDE_STEPS.findIndex((s) => s.id === 'customer');
+    return back >= 0 ? back : step;
+  }
+  return step;
+}

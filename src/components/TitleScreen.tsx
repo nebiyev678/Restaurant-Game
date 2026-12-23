@@ -36,7 +36,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   }, [onStart, keysEnabled]);
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col justify-between p-6 md:p-10 pointer-events-none bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-slate-950/65">
+    <div className="title-safe fixed inset-0 z-30 flex flex-col justify-between px-6 md:px-10 pointer-events-none bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-slate-950/65">
       {/* Top Lockup over calm negative space */}
       <div className="max-w-xl pointer-events-auto">
         <div className="flex items-center gap-3.5 mb-3">

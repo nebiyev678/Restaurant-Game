@@ -1417,19 +1417,28 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           />
                         </div>
                       </div>
-                      <button
-                        disabled={!done || c.claimed}
-                        onClick={() => onClaimChallenge(c.id)}
-                        className={`shrink-0 min-w-[84px] min-h-[40px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
-                          c.claimed
-                            ? 'bg-slate-800 text-slate-500 cursor-default'
-                            : done
-                              ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
-                              : 'bg-slate-800 text-amber-300 cursor-default'
-                        }`}
-                      >
-                        {c.claimed ? 'Claimed' : `$${c.reward.toLocaleString()}`}
-                      </button>
+                      {done || c.claimed ? (
+                        <button
+                          disabled={c.claimed}
+                          onClick={() => onClaimChallenge(c.id)}
+                          className={`shrink-0 min-w-[84px] min-h-[40px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
+                            c.claimed
+                              ? 'bg-slate-800 text-slate-500 cursor-default'
+                              : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                          }`}
+                        >
+                          {c.claimed ? 'Claimed' : `Claim $${c.reward.toLocaleString()}`}
+                        </button>
+                      ) : (
+                        // Not finished yet: a plain reward label, so it doesn't look like a claim button
+                        <span
+                          className="shrink-0 min-w-[84px] flex flex-col items-end leading-tight"
+                          aria-label={`Reward $${c.reward.toLocaleString()} when finished`}
+                        >
+                          <span className="text-[10px] uppercase tracking-wider text-slate-500">Reward</span>
+                          <span className="font-mono-num text-xs font-bold text-amber-300/80">${c.reward.toLocaleString()}</span>
+                        </span>
+                      )}
                     </div>
                   );
                 })}

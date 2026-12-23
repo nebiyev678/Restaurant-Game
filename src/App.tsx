@@ -44,7 +44,7 @@ import { QuickGoalChip } from './components/QuickGoalChip';
 import { GuideEdgePointer, TutorialGuide } from './components/TutorialGuide';
 import { HowToPlay } from './components/HowToPlay';
 import { FeatureLockedSheet } from './components/FeatureLockedSheet';
-import { GUIDE_STEPS, GuideAdvance, TUTORIAL_DONE } from './game/tutorial';
+import { GUIDE_STEPS, GuideAdvance, TUTORIAL_DONE, resumeGuideStep } from './game/tutorial';
 import { GrandOpeningModal } from './components/GrandOpeningModal';
 import { RecipeAlbum, NewCardsToast } from './components/RecipeAlbum';
 import {
@@ -276,7 +276,7 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean; wasReset?: 
         // Guided tutorial: players who already know the game skip it
         guideStep:
           typeof parsed.guideStep === 'number'
-            ? parsed.guideStep
+            ? resumeGuideStep(parsed.guideStep)
             : (parsed.tutorialStep ?? 0) >= 4 || (parsed.stats?.customersServed ?? 0) > 2
               ? TUTORIAL_DONE
               : 0,
