@@ -27,10 +27,11 @@ import {
   SpecialtyLineDef,
   SpecialtyLineId,
   StaffDef,
+  StaffRole,
   StationType,
   VehicleDef,
 } from './types';
-import { createEmptyAlbum, CUISINES, getPassiveRestaurantIncomePerMin, WORLD_RECIPES } from './cuisines';
+import { createEmptyAlbum, CUISINES, getMenuRecipes, getPassiveRestaurantIncomePerMin, WORLD_RECIPES } from './cuisines';
 
 export const CAFE_THEMES: CafeThemeDef[] = [
   {
@@ -1366,6 +1367,86 @@ export function getActiveStations(unlockedRecipes: RecipeId[]): StationType[] {
   return (['grill', 'fryer', 'prep', 'oven', 'bar', 'specialty'] as StationType[]).filter((s) => set.has(s));
 }
 
+// ---------------------------------------------------------------------------
+// Staff limits: the team grows together with the restaurant's tables and machines
+// ---------------------------------------------------------------------------
+
+/** Most tables and machines a restaurant can have (no more staff room after that). */
+export const MAX_TABLE_COUNT = 12;
+export const MAX_MACHINE_COUNT = 6;
+
+/** What makes room for more of a role: machines, tables, or nothing (one per restaurant). */
+export const STAFF_LIMIT_SOURCE: Record<StaffRole, 'machines' | 'tables' | 'fixed'> = {
+  chef: 'machines',
+  waiter: 'tables',
+  cleaner: 'tables',
+  cashier: 'tables',
+  driver: 'tables',
+  manager: 'fixed',
+};
+
+/** Staff room per role for a restaurant with this many tables and machines in use. */
+export function getStaffLimitsFor(tables: number, machines: number): Record<StaffRole, number> {
+  const t = Math.max(1, tables);
+  return {
+    chef: Math.max(1, machines),
+    waiter: Math.ceil(t / 2),
+    cleaner: Math.ceil(t / 4),
+    cashier: t >= 10 ? 2 : 1,
+    driver: Math.ceil(t / 5),
+    manager: 1,
+  };
+}
+
+/** Tables (from the dining room size) and machines (used by the dishes on the menu) of the current restaurant. */
+export function getRestaurantCapacity(save: {
+  restaurantLevel: number;
+  expansions?: ExpansionId[];
+  unlockedRecipes: RecipeId[];
+  activeCuisine?: CuisineId;
+}): { tables: number; machines: number } {
+  return {
+    tables: getEffectiveTier(save).tableCount,
+    machines: getActiveStations(getMenuRecipes(save)).length,
+  };
+}
+
+export function getStaffLimits(save: Parameters<typeof getRestaurantCapacity>[0]): Record<StaffRole, number> {
+  const c = getRestaurantCapacity(save);
+  return getStaffLimitsFor(c.tables, c.machines);
+}
+
+/** Price of the next hire of a role when `count` are already hired (each one costs 35% more). */
+export function getStaffHireCost(baseCost: number, count: number): number {
+  return Math.round(baseCost * Math.pow(1.35, count));
+}
+
+/**
+ * One-time clean-up for saves from before the limits: per role the highest-level staff stay,
+ * the rest go home and their hire price is paid back (what the player paid for those places).
+ */
+export function trimStaffToLimits(
+  staff: HiredStaff[],
+  limits: Record<StaffRole, number>
+): { staff: HiredStaff[]; removed: number; refund: number } {
+  const keep = new Set<string>();
+  let removed = 0;
+  let refund = 0;
+  for (const def of STAFF_CATALOG) {
+    const ofRole = staff.filter((m) => m.role === def.role);
+    const limit = limits[def.role];
+    const ranked = [...ofRole].sort((a, b) => b.level - a.level || b.xp - a.xp);
+    ranked.slice(0, limit).forEach((m) => keep.add(m.id));
+    for (let k = limit; k < ofRole.length; k++) {
+      removed += 1;
+      refund += getStaffHireCost(def.hireCost, k);
+    }
+  }
+  // Roles not in the catalog (should not happen) are kept as they are
+  const known = new Set(STAFF_CATALOG.map((d) => d.role));
+  return { staff: staff.filter((m) => keep.has(m.id) || !known.has(m.role)), removed, refund };
+}
+
 /** Customers are much more patient while the player is learning (level 1-9). */
 export function getEarlyPatienceMult(restaurantLevel: number): number {
   if (restaurantLevel <= 3) return 0.5;
@@ -2117,6 +2198,7 @@ export function createInitialSaveState(): SaveState {
     ownedRestaurants: [],
     album: createEmptyAlbum(),
     grandOpeningsGiven: [],
+    staffLimitsApplied: true,
   };
 }
 

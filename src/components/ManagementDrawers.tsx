@@ -44,6 +44,12 @@ import {
   RECIPE_LIST,
   SPECIALTY_LINES,
   STAFF_CATALOG,
+  STAFF_LIMIT_SOURCE,
+  MAX_MACHINE_COUNT,
+  MAX_TABLE_COUNT,
+  getRestaurantCapacity,
+  getStaffHireCost,
+  getStaffLimitsFor,
   MASTERY_TIERS,
   STAFF_MAX_LEVEL,
   describeChallenge,
@@ -928,12 +934,27 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Hire staff
                 </h3>
+                <p className="text-xs text-slate-400">
+                  Your team grows with the restaurant: more machines make room for chefs, more tables for the rest of the staff.
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {STAFF_CATALOG.map((st) => {
                     const levelMet = save.restaurantLevel >= st.requiredLevel;
                     const count = save.staff.filter((x) => x.role === st.role).length;
-                    const cost = Math.round(st.hireCost * Math.pow(1.35, count));
-                    const canHire = levelMet && save.restaurantCash >= cost;
+                    const cost = getStaffHireCost(st.hireCost, count);
+                    const capacity = getRestaurantCapacity(save);
+                    const limit = getStaffLimitsFor(capacity.tables, capacity.machines)[st.role];
+                    const full = count >= limit;
+                    const source = STAFF_LIMIT_SOURCE[st.role];
+                    const canGrow =
+                      (source === 'machines' && capacity.machines < MAX_MACHINE_COUNT) ||
+                      (source === 'tables' && capacity.tables < MAX_TABLE_COUNT);
+                    const fullHint = !canGrow
+                      ? 'Your restaurant has all it can use.'
+                      : source === 'machines'
+                        ? 'Unlock a dish that uses a new machine for 1 more.'
+                        : 'Expand the dining room for more.';
+                    const canHire = levelMet && !full && save.restaurantCash >= cost;
 
                     return (
                       <div
@@ -950,8 +971,8 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           />
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <span className="font-semibold text-sm text-white">{st.title}</span>
-                            <span className="text-xs font-mono-num text-slate-400">
-                              Hired: {count}
+                            <span className={`text-xs font-mono-num ${full ? 'text-amber-300' : 'text-slate-400'}`} aria-label={`Hired ${count} of ${limit}`}>
+                              Hired {count}/{limit}
                             </span>
                           </div>
                           <p className="text-xs text-slate-400 mb-1.5">{st.description}</p>
@@ -969,8 +990,9 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           }`}
                         >
                           <Users className="w-3.5 h-3.5" />
-                          {!levelMet ? `Unlocks at Lv ${st.requiredLevel}` : `Hire · $${cost.toLocaleString()}`}
+                          {!levelMet ? `Unlocks at Lv ${st.requiredLevel}` : full ? 'Team full' : `Hire · $${cost.toLocaleString()}`}
                         </button>
+                        {levelMet && full && <p className="-mt-1.5 text-xs text-slate-400 text-center">{fullHint}</p>}
                       </div>
                     );
                   })}
