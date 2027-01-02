@@ -44,6 +44,12 @@ import {
   RECIPE_LIST,
   SPECIALTY_LINES,
   STAFF_CATALOG,
+  STAFF_LIMIT_SOURCE,
+  MAX_MACHINE_COUNT,
+  MAX_TABLE_COUNT,
+  getRestaurantCapacity,
+  getStaffHireCost,
+  getStaffLimitsFor,
   MASTERY_TIERS,
   STAFF_MAX_LEVEL,
   describeChallenge,
@@ -293,25 +299,25 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
           {activeTab === 'restaurant' && (
             <>
               <RestaurantChainCard save={save} onOpenGrandOpening={onOpenGrandOpening} />
-              <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="flex items-stretch gap-1 sm:gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800">
                 <button
                   onClick={() => setRestaurantSub('equipment')}
-                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`flex-1 py-2 px-2 sm:px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     restaurantSub === 'equipment'
                       ? 'bg-amber-500 text-slate-950'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  <Wrench className="w-3.5 h-3.5" />
+                  <Wrench className="w-3.5 h-3.5 shrink-0 max-[359px]:hidden" />
                   <span>Equipment</span>
                 </button>
                 <button
                   onClick={() => setRestaurantSub('expansions')}
-                  className={`relative flex-1 py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`relative flex-1 py-2 px-2 sm:px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     restaurantSub === 'expansions' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  <Hammer className="w-3.5 h-3.5" />
+                  <Hammer className="w-3.5 h-3.5 shrink-0 max-[359px]:hidden" />
                   <span>Expansions</span>
                   {affordableExpansions > 0 && restaurantSub !== 'expansions' && (
                     <span className="absolute -top-1.5 -right-1 min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-extrabold flex items-center justify-center">
@@ -321,13 +327,13 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                 </button>
                 <button
                   onClick={() => setRestaurantSub('themes')}
-                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`flex-1 py-2 px-2 sm:px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     restaurantSub === 'themes'
                       ? 'bg-amber-500 text-slate-950'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  <Palette className="w-3.5 h-3.5" />
+                  <Palette className="w-3.5 h-3.5 shrink-0 max-[359px]:hidden" />
                   <span>Styles</span>
                 </button>
               </div>
@@ -579,7 +585,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
           {activeTab === 'kitchen' && (
             <div className="space-y-4">
               {/* Category Filter Bar */}
-              <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 overflow-x-auto">
+              <div className="flex items-stretch gap-1 sm:gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 overflow-x-auto">
                 {[
                   { id: 'all', label: 'All' },
                   { id: 'classic', label: 'Classic' },
@@ -590,7 +596,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                   <button
                     key={tab.id}
                     onClick={() => setKitchenSub(tab.id as typeof kitchenSub)}
-                    className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`flex-1 py-2 px-1.5 min-[360px]:px-2 sm:px-3 rounded-lg text-[11px] min-[360px]:text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       kitchenSub === tab.id
                         ? 'bg-amber-500 text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -928,12 +934,27 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Hire staff
                 </h3>
+                <p className="text-xs text-slate-400">
+                  Your team grows with the restaurant: more machines make room for chefs, more tables for the rest of the staff.
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {STAFF_CATALOG.map((st) => {
                     const levelMet = save.restaurantLevel >= st.requiredLevel;
                     const count = save.staff.filter((x) => x.role === st.role).length;
-                    const cost = Math.round(st.hireCost * Math.pow(1.35, count));
-                    const canHire = levelMet && save.restaurantCash >= cost;
+                    const cost = getStaffHireCost(st.hireCost, count);
+                    const capacity = getRestaurantCapacity(save);
+                    const limit = getStaffLimitsFor(capacity.tables, capacity.machines)[st.role];
+                    const full = count >= limit;
+                    const source = STAFF_LIMIT_SOURCE[st.role];
+                    const canGrow =
+                      (source === 'machines' && capacity.machines < MAX_MACHINE_COUNT) ||
+                      (source === 'tables' && capacity.tables < MAX_TABLE_COUNT);
+                    const fullHint = !canGrow
+                      ? 'Your restaurant has all it can use.'
+                      : source === 'machines'
+                        ? 'Unlock a dish that uses a new machine for 1 more.'
+                        : 'Expand the dining room for more.';
+                    const canHire = levelMet && !full && save.restaurantCash >= cost;
 
                     return (
                       <div
@@ -950,8 +971,8 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           />
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <span className="font-semibold text-sm text-white">{st.title}</span>
-                            <span className="text-xs font-mono-num text-slate-400">
-                              Hired: {count}
+                            <span className={`text-xs font-mono-num ${full ? 'text-amber-300' : 'text-slate-400'}`} aria-label={`Hired ${count} of ${limit}`}>
+                              Hired {count}/{limit}
                             </span>
                           </div>
                           <p className="text-xs text-slate-400 mb-1.5">{st.description}</p>
@@ -969,8 +990,9 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                           }`}
                         >
                           <Users className="w-3.5 h-3.5" />
-                          {!levelMet ? `Unlocks at Lv ${st.requiredLevel}` : `Hire · $${cost.toLocaleString()}`}
+                          {!levelMet ? `Unlocks at Lv ${st.requiredLevel}` : full ? 'Team full' : `Hire · $${cost.toLocaleString()}`}
                         </button>
+                        {levelMet && full && <p className="-mt-1.5 text-xs text-slate-400 text-center">{fullHint}</p>}
                       </div>
                     );
                   })}
@@ -982,7 +1004,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
           {/* CITY, BANK, MARKET & FRANCHISES */}
           {activeTab === 'city' && (
             <>
-              <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 overflow-x-auto">
+              <div className="flex items-stretch gap-1 sm:gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 overflow-x-auto">
                 {[
                   { id: 'travel', label: 'City Map' },
                   { id: 'bank', label: 'Metro Bank' },
@@ -992,7 +1014,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                   <button
                     key={t.id}
                     onClick={() => setCitySub(t.id as typeof citySub)}
-                    className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`flex-1 py-2 px-2 sm:px-3 rounded-lg text-xs font-bold leading-tight text-center cursor-pointer transition-colors ${
                       citySub === t.id
                         ? 'bg-amber-500 text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -1143,7 +1165,7 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
           {/* LIFESTYLE: CLOTHING, CARS, HOUSING & FURNITURE */}
           {activeTab === 'lifestyle' && (
             <>
-              <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="flex items-stretch gap-1 sm:gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800">
                 {[
                   { id: 'clothing', label: 'Wardrobe', icon: Shirt },
                   { id: 'cars', label: 'Dealership', icon: Car },
@@ -1154,13 +1176,13 @@ export const ManagementDrawers: React.FC<ManagementDrawersProps> = ({
                     <button
                       key={t.id}
                       onClick={() => setLifestyleSub(t.id as typeof lifestyleSub)}
-                      className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      className={`flex-1 py-2 px-2 sm:px-3 rounded-lg text-xs font-bold leading-tight text-center flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                         lifestyleSub === t.id
                           ? 'bg-amber-500 text-slate-950'
                           : 'text-slate-300 hover:text-white'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" />
+                      <Icon className="w-3.5 h-3.5 shrink-0 max-[359px]:hidden" />
                       {t.label}
                     </button>
                   );

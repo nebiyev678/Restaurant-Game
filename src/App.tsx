@@ -108,6 +108,9 @@ import {
   getDailyStarTarget,
   RUSH_TIP_MULT,
   advanceGrandOpening,
+  getStaffHireCost,
+  getStaffLimits,
+  trimStaffToLimits,
   createGrandOpening,
   sanitizeGrandOpening,
   withFirstRestaurantGoal,
@@ -285,6 +288,8 @@ function loadSavedState(): { state: SaveState; hasExisting: boolean; wasReset?: 
         recipeMastery: { ...(parsed.recipeMastery ?? {}) },
         dailyChallenges: parsed.dailyChallenges?.items ? parsed.dailyChallenges : base.dailyChallenges,
         totalStars: typeof parsed.totalStars === 'number' ? parsed.totalStars : 0,
+        // Saves from before the staff limits get the one-time clean-up (new games start with it done)
+        staffLimitsApplied: parsed.staffLimitsApplied === true,
         // Grand Opening goal: anything broken in it is dropped; older saves have none
         grandOpening: sanitizeGrandOpening(parsed.grandOpening),
         grandOpeningsGiven: Array.isArray(parsed.grandOpeningsGiven)
@@ -1023,6 +1028,26 @@ export default function App() {
     },
     [commitSave, showToast]
   );
+
+  // --- Staff limits, once per save: staff above the limits (hired before they existed) go home, refunded ---
+  useEffect(() => {
+    if (screen !== 'playing' || saveRef.current.staffLimitsApplied) return;
+    const s = saveRef.current;
+    const trim = trimStaffToLimits(s.staff, getStaffLimits(s));
+    commitSave((prev) => ({
+      ...prev,
+      staffLimitsApplied: true,
+      ...(trim.removed > 0
+        ? { staff: trim.staff, restaurantCash: prev.restaurantCash + trim.refund }
+        : {}),
+    }));
+    if (trim.removed > 0) {
+      window.setTimeout(
+        () => showToast('Your restaurant was crowded', `${trim.removed} staff went home · +$${trim.refund.toLocaleString()} hiring costs refunded`),
+        1500
+      );
+    }
+  }, [screen, commitSave, showToast]);
 
   // --- Grand Opening: welcome card + arrow after a new restaurant opens (until the first serve) ---
   const [openingWelcome, setOpeningWelcome] = useState<CuisineId | null>(null);
@@ -1914,9 +1939,15 @@ export default function App() {
     const def = STAFF_CATALOG.find((s) => s.role === role);
     if (!def) return;
     let hiredName = '';
+    let full = false;
     commitSave((prev) => {
       const count = prev.staff.filter((s) => s.role === role).length;
-      const cost = Math.round(def.hireCost * Math.pow(1.35, count));
+      // The team grows with the restaurant: no more of a role than its tables / machines need
+      if (count >= getStaffLimits(prev)[role]) {
+        full = true;
+        return prev;
+      }
+      const cost = getStaffHireCost(def.hireCost, count);
       if (prev.restaurantCash < cost) return prev;
       hiredName = `${STAFF_FIRST_NAMES[(prev.staff.length + count) % STAFF_FIRST_NAMES.length]} (${def.title.split(' ')[0]})`;
       return {
@@ -1936,6 +1967,10 @@ export default function App() {
         tutorialStep: prev.tutorialStep === 2 ? 3 : prev.tutorialStep,
       };
     });
+    if (full) {
+      showToast('Team full', `More ${def.title}s fit once the restaurant grows.`);
+      return;
+    }
     if (!hiredName) return;
     sound.playLevelUp();
     showToast('Staff Hired!', `${hiredName} is now working in your restaurant.`);

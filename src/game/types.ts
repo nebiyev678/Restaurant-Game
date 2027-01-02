@@ -503,6 +503,8 @@ export interface SaveState {
   grandOpening?: GrandOpeningState | null;
   /** Restaurants that already had their opening goal (each gets it once). */
   grandOpeningsGiven?: CuisineId[];
+  /** Staff limits were applied once to this save (extra staff from before the limits went home, refunded). */
+  staffLimitsApplied?: boolean;
 }
 
 /** Grand Opening goal: serve `target` guests in `cuisine` for a one-time cash reward. */
